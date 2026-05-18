@@ -1,0 +1,4 @@
+synapseclient
+pandas
+requests
+geofetch
