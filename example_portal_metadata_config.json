@@ -1,0 +1,38 @@
+{
+  "_note": "All fields are optional overrides. Keys starting with _ are ignored.",
+  "_auto": "Auto-extracted from GEO: title, description, creator, species, measurementTechnique, yearProcessed, externalRepositoryUri.",
+  "_schema": "https://github.com/nf-osi/nf-metadata-dictionary/blob/main/registered-json-schemas/PortalDataset.json",
+
+  "accessType": "Open",
+  "conditionsOfAccess": "No restrictions",
+  "license": "CC-BY-4.0",
+
+  "studyId": "syn12345678",
+  "series": "NF-OSI",
+  "alternateName": "My Dataset v1",
+  "citation": "Smith et al. (2025) ...",
+  "doi": "10.1234/example.doi",
+  "externalRepositoryUri": "geo:GSE123456",
+
+  "creator": ["Jane Smith", "Robert Allaway"],
+  "contributor": ["NF-OSI", "Children's Tumor Foundation"],
+
+  "diseaseFocus": ["Neurofibromatosis 1", "Neurofibromatosis 2"],
+  "funder": ["National Institutes of Health"],
+  "dataType": ["raw counts", "aligned reads"],
+  "dataUseModifiers": ["General Research Use"],
+  "keywords": ["RNA-seq", "NF1", "transcriptomics"],
+  "manifestation": ["Cutaneous Neurofibroma"],
+  "subject": ["Tissue"],
+  "countryOfOrigin": ["United States"],
+  "ageGroup": ["Adult", "Pediatric"],
+  "visualizeDataOn": ["https://nf.synapse.org"],
+  "includedInDataCatalog": ["https://nf.synapse.org/Explore/Datasets"],
+
+  "individualCount": 42,
+  "specimenCount": 84,
+  "yearProcessed": 2025,
+
+  "title": "Override title if the GEO series title is insufficient",
+  "description": "Override description if the GEO series summary is insufficient."
+}

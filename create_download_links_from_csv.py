@@ -8,7 +8,12 @@ Build a download-link CSV from an input CSV containing one of the following:
 - direct FASTQ/HTTP/FTP URLs
 
 Output CSV columns:
-  sample_id, source_type, source_value, run_accession, link
+  sample_id, name, source_type, source_value, run_accession, link, md5,
+  file_size, species, sex, run_type, assay, platform,
+  read_count, base_count, experiment_accession, ena_sample_accession
+
+  sample_id  - GSM accession (one per sample, shared across paired files)
+  name       - entity name derived from URL filename (e.g. SRR30675479_1.fastq.gz)
 
 Primary use cases:
 - standalone use on a one-column CSV of GSMs
@@ -24,7 +29,7 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -42,6 +47,98 @@ HTTP_RE = re.compile(r"^(?:https?|ftp)://", re.IGNORECASE)
 FASTQ_EXT_RE = re.compile(r"\.(?:fastq|fq)(?:\.gz|\.bz2|\.xz)?(?:\?.*)?$", re.IGNORECASE)
 
 ZERO_WIDTH = "\u200b\u200c\u200d\ufeff"
+
+_ENA_RUN_FIELDS: Tuple[str, ...] = (
+    "run_accession", "fastq_ftp", "fastq_md5", "fastq_bytes",
+    "scientific_name", "sex", "library_layout", "library_strategy",
+    "instrument_model", "read_count", "base_count",
+    "experiment_accession", "secondary_sample_accession",
+)
+
+_LIBRARY_STRATEGY_TO_ASSAY: Dict[str, str] = {
+    "rna-seq": "RNA-seq",
+    "atac-seq": "ATAC-seq",
+    "chip-seq": "ChIP-seq",
+    "mirna-seq": "miRNA-seq",
+    "lncrna-seq": "lncRNA-seq",
+    "bisulfite-seq": "bisulfite sequencing",
+    "wgs": "whole genome sequencing",
+    "wxs": "whole exome sequencing",
+    "hi-c": "HI-C",
+    "iso-seq": "ISO-seq",
+    "nome-seq": "NOMe-seq",
+    "cut&run": "CUT&RUN",
+    "cut&run-seq": "CUT&RUN",
+    "scrna-seq": "single-cell RNA-seq",
+    "snrna-seq": "single-nucleus RNA-seq",
+    "targeted sequencing": "next generation targeted sequencing",
+    "amplicon": "next generation targeted sequencing",
+}
+
+_INSTRUMENT_MODEL_TO_PLATFORM: Dict[str, str] = {
+    "illumina genome analyzer iix": "Illumina Genome Analyzer IIx",
+    "illumina hiseq 2000": "Illumina HiSeq 2000",
+    "illumina hiseq 2500": "Illumina HiSeq 2500",
+    "illumina hiseq 3000": "Illumina HiSeq 3000",
+    "illumina hiseq 4000": "Illumina HiSeq 4000",
+    "illumina hiseq x ten": "Illumina HiSeq X",
+    "illumina hiseq x": "Illumina HiSeq X",
+    "illumina miseq": "Illumina MiSeq",
+    "illumina nextseq 1000": "Illumina NextSeq 1000",
+    "illumina nextseq 2000": "Illumina NextSeq 2000",
+    "illumina nextseq 500": "Illumina NextSeq 500",
+    "illumina nextseq 550": "Illumina NextSeq 550",
+    "illumina novaseq 6000": "Illumina NovaSeq 6000",
+    "illumina novaseq x plus": "Illumina NovaSeq X Plus",
+    "illumina novaseq x": "Illumina NovaSeq X",
+    "bgiseq-500": "BGISEQ-500",
+    "gridion": "Oxford Nanopore",
+    "minion": "Oxford Nanopore",
+    "promethion": "Oxford Nanopore",
+    "pacbio rs ii": "PacBio RS II",
+    "sequel ii system": "PacBio Sequel II System",
+    "sequel iie system": "PacBio Sequel IIe System",
+}
+
+_VALID_SPECIES: FrozenSet[str] = frozenset({
+    "Danio rerio", "Drosophila melanogaster", "Gallus gallus",
+    "Homo sapiens", "Mus musculus", "Macaca nemestrina",
+    "Mus musculus (humanized)", "Oryctolagus cuniculus",
+    "Pan troglodytes", "Rattus norvegicus", "Rhesus macaque", "Sus scrofa",
+})
+
+
+def map_assay(library_strategy: str) -> str:
+    return _LIBRARY_STRATEGY_TO_ASSAY.get(library_strategy.strip().lower(), "")
+
+
+def map_platform(instrument_model: str) -> str:
+    return _INSTRUMENT_MODEL_TO_PLATFORM.get(instrument_model.strip().lower(), "")
+
+
+def map_species(scientific_name: str) -> str:
+    name = scientific_name.strip()
+    return name if name in _VALID_SPECIES else ""
+
+
+def map_sex(sex: str) -> str:
+    s = sex.strip().lower()
+    if s == "male":
+        return "Male"
+    if s == "female":
+        return "Female"
+    if s in ("not determined", "not applicable", "missing", "n/a", ""):
+        return ""
+    return "Unknown"
+
+
+def map_run_type(library_layout: str) -> str:
+    layout = library_layout.strip().upper()
+    if layout == "PAIRED":
+        return "pairedEnd"
+    if layout == "SINGLE":
+        return "singleEnd"
+    return ""
 
 
 def clean_cell(s: str) -> str:
@@ -146,60 +243,87 @@ def fastq_https_links_from_fastq_ftp(fastq_ftp_field: str) -> List[str]:
     return out
 
 
-def experiment_to_flat_links(session: requests.Session, experiment: str, timeout: int = 30) -> List[Tuple[str, str]]:
-    mapping: Dict[str, List[str]] = {}
-    rows = ena_filereport(session, experiment, fields=["run_accession", "fastq_ftp"], timeout=timeout)
+def semicolon_field(raw: str) -> List[str]:
+    if not raw:
+        return []
+    return [v.strip() for v in raw.split(";")]
+
+
+def _per_file_items(row: Dict[str, str], fallback_run: str) -> List[dict]:
+    """Build one dict per FASTQ file described by an ENA filereport row."""
+    run_accession = normalize_accession(row.get("run_accession", fallback_run)) or fallback_run
+    links = fastq_https_links_from_fastq_ftp(row.get("fastq_ftp", ""))
+    md5s = semicolon_field(row.get("fastq_md5", ""))
+    sizes = semicolon_field(row.get("fastq_bytes", ""))
+    shared = {
+        "run_accession": run_accession,
+        "species": map_species(row.get("scientific_name", "")),
+        "sex": map_sex(row.get("sex", "")),
+        "run_type": map_run_type(row.get("library_layout", "")),
+        "assay": map_assay(row.get("library_strategy", "")),
+        "platform": map_platform(row.get("instrument_model", "")),
+        "read_count": row.get("read_count", ""),
+        "base_count": row.get("base_count", ""),
+        "experiment_accession": row.get("experiment_accession", ""),
+        "ena_sample_accession": row.get("secondary_sample_accession", ""),
+    }
+    return [
+        {**shared, "link": lk,
+         "md5": md5s[i] if i < len(md5s) else "",
+         "file_size": sizes[i] if i < len(sizes) else ""}
+        for i, lk in enumerate(links)
+    ]
+
+
+def experiment_to_flat_links(session: requests.Session, experiment: str, timeout: int = 30) -> List[dict]:
+    rows = ena_filereport(session, experiment, fields=list(_ENA_RUN_FIELDS), timeout=timeout)
+    mapping: Dict[str, List[dict]] = {}
     for row in rows:
         run = normalize_accession(row.get("run_accession", ""))
         if not run:
             continue
-        links = fastq_https_links_from_fastq_ftp(row.get("fastq_ftp", ""))
-        if links:
-            mapping.setdefault(run, []).extend(links)
-    flat: List[Tuple[str, str]] = []
+        for item in _per_file_items(row, run):
+            mapping.setdefault(run, []).append(item)
+    flat: List[dict] = []
     for run in sorted(mapping.keys()):
-        seen = set()
-        for lk in mapping[run]:
-            if lk not in seen:
-                seen.add(lk)
-                flat.append((run, lk))
+        seen: Set[str] = set()
+        for item in mapping[run]:
+            if item["link"] not in seen:
+                seen.add(item["link"])
+                flat.append(item)
     return flat
 
 
-def run_to_flat_links(session: requests.Session, run: str, timeout: int = 30) -> List[Tuple[str, str]]:
-    rows = ena_filereport(session, run, fields=["run_accession", "fastq_ftp"], timeout=timeout)
-    flat: List[Tuple[str, str]] = []
-    seen = set()
+def run_to_flat_links(session: requests.Session, run: str, timeout: int = 30) -> List[dict]:
+    rows = ena_filereport(session, run, fields=list(_ENA_RUN_FIELDS), timeout=timeout)
+    flat: List[dict] = []
+    seen: Set[str] = set()
     for row in rows:
-        run_accession = normalize_accession(row.get("run_accession", run)) or run
-        for lk in fastq_https_links_from_fastq_ftp(row.get("fastq_ftp", "")):
-            key = (run_accession, lk)
-            if key not in seen:
-                seen.add(key)
-                flat.append(key)
+        for item in _per_file_items(row, run):
+            if item["link"] not in seen:
+                seen.add(item["link"])
+                flat.append(item)
     return flat
 
 
-def gsm_to_flat_links(session: requests.Session, gsm: str, timeout: int = 30, polite_jitter: Tuple[float, float] = (0.0, 0.15)) -> List[Tuple[str, str]]:
+def gsm_to_flat_links(session: requests.Session, gsm: str, timeout: int = 30, polite_jitter: Tuple[float, float] = (0.0, 0.15)) -> List[dict]:
     if polite_jitter[1] > 0:
         time.sleep(random.uniform(polite_jitter[0], polite_jitter[1]))
     soft = fetch_gsm_soft(session, gsm, timeout=timeout)
     srrs, srxs = extract_sra_accessions_from_soft(soft)
-    mapping: Dict[str, List[str]] = {}
+    seen_links: Set[str] = set()
+    by_run: Dict[str, List[dict]] = {}
     for srr in sorted(srrs):
-        for run, link in run_to_flat_links(session, srr, timeout=timeout):
-            mapping.setdefault(run, []).append(link)
+        for item in run_to_flat_links(session, srr, timeout=timeout):
+            if item["link"] not in seen_links:
+                seen_links.add(item["link"])
+                by_run.setdefault(item["run_accession"], []).append(item)
     for srx in sorted(srxs):
-        for run, link in experiment_to_flat_links(session, srx, timeout=timeout):
-            mapping.setdefault(run, []).append(link)
-    flat: List[Tuple[str, str]] = []
-    for run in sorted(mapping.keys()):
-        seen = set()
-        for lk in mapping[run]:
-            if lk not in seen:
-                seen.add(lk)
-                flat.append((run, lk))
-    return flat
+        for item in experiment_to_flat_links(session, srx, timeout=timeout):
+            if item["link"] not in seen_links:
+                seen_links.add(item["link"])
+                by_run.setdefault(item["run_accession"], []).append(item)
+    return [item for run in sorted(by_run) for item in by_run[run]]
 
 
 def classify_value(value: str) -> Optional[str]:
@@ -310,7 +434,14 @@ def read_source_rows(path: str, source_column: Optional[str] = None) -> List[dic
         return out
 
 
-def source_to_flat_links(session: requests.Session, row: dict, timeout: int) -> List[Tuple[str, str]]:
+_EMPTY_FILE_META: Dict[str, str] = {
+    "md5": "", "file_size": "", "species": "", "sex": "", "run_type": "",
+    "assay": "", "platform": "", "read_count": "", "base_count": "",
+    "experiment_accession": "", "ena_sample_accession": "",
+}
+
+
+def source_to_flat_links(session: requests.Session, row: dict, timeout: int) -> List[dict]:
     kind = row["source_type"]
     value = row["source_value"]
     normalized = normalize_accession(value)
@@ -321,12 +452,19 @@ def source_to_flat_links(session: requests.Session, row: dict, timeout: int) -> 
     if kind == "experiment":
         return experiment_to_flat_links(session, normalized, timeout=timeout)
     if kind == "fastq_url":
-        return [("", normalize_url(value))]
+        return [{"run_accession": "", "link": normalize_url(value), **_EMPTY_FILE_META}]
     raise ValueError(f"Unsupported source_type: {kind}")
 
 
+def _name_from_link(link: str) -> str:
+    """Return the URL filename (e.g. SRR30675479_1.fastq.gz) to use as the entity name."""
+    from urllib.parse import urlparse
+    path = urlparse(link).path
+    return path.rstrip("/").rsplit("/", 1)[-1] if "/" in path else path
+
+
 def build_rows(source_rows: Sequence[dict], workers: int, timeout: int) -> Tuple[List[dict], List[Tuple[str, str]]]:
-    per_source: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+    per_source: Dict[Tuple[str, str], List[dict]] = {}
     failures: List[Tuple[str, str]] = []
     with make_session() as session:
         with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -346,26 +484,14 @@ def build_rows(source_rows: Sequence[dict], workers: int, timeout: int) -> Tuple
     for row in source_rows:
         key = (row["sample_id"], row["source_value"])
         flat = per_source.get(key, [])
-        if not flat:
-            continue
-        if len(flat) == 1:
-            run_accession, link = flat[0]
+        for file_item in flat:
             out.append({
                 "sample_id": row["sample_id"],
+                "name": _name_from_link(file_item["link"]) or row["sample_id"],
                 "source_type": row["source_type"],
                 "source_value": row["source_value"],
-                "run_accession": run_accession,
-                "link": link,
+                **file_item,
             })
-        else:
-            for i, (run_accession, link) in enumerate(flat, start=1):
-                out.append({
-                    "sample_id": f"{row['sample_id']}_{i}",
-                    "source_type": row["source_type"],
-                    "source_value": row["source_value"],
-                    "run_accession": run_accession,
-                    "link": link,
-                })
     return out, failures
 
 
@@ -394,7 +520,11 @@ def main() -> int:
         return 3
 
     with open(args.out, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["sample_id", "source_type", "source_value", "run_accession", "link"])
+        w = csv.DictWriter(f, fieldnames=[
+            "sample_id", "name", "source_type", "source_value", "run_accession", "link",
+            "md5", "file_size", "species", "sex", "run_type", "assay", "platform",
+            "read_count", "base_count", "experiment_accession", "ena_sample_accession",
+        ])
         w.writeheader()
         w.writerows(rows)
 

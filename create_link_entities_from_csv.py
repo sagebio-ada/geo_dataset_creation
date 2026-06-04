@@ -42,18 +42,27 @@ def read_rows(path: str, folder_synid_override: Optional[str] = None) -> List[di
         if not reader.fieldnames:
             raise ValueError("CSV appears to have no header row.")
         field_map = {h.strip().lower(): h for h in reader.fieldnames if h}
-        name_col = field_map.get("sample_id") or field_map.get("gsm")
+        name_col = field_map.get("name")
+        sample_id_col = field_map.get("sample_id") or field_map.get("gsm")
         link_col = field_map.get("link")
         synid_col = field_map.get("synid")
-        if not name_col:
-            raise ValueError(f"Missing required name column 'sample_id' or 'gsm'. Found headers: {reader.fieldnames}")
+        if not (name_col or sample_id_col):
+            raise ValueError(f"Missing required column 'name' or 'sample_id'. Found headers: {reader.fieldnames}")
         if not link_col:
             raise ValueError(f"Missing required column 'link'. Found headers: {reader.fieldnames}")
         if not folder_synid_override and not synid_col:
             raise ValueError(f"Missing required column 'synid'. Found headers: {reader.fieldnames}")
 
+        _extra_cols = [
+            "md5", "file_size", "species", "sex", "run_type", "assay", "platform",
+            "read_count", "base_count", "experiment_accession", "ena_sample_accession",
+        ]
         for line_no, row in enumerate(reader, start=2):
-            name = clean_cell(row.get(name_col))
+            # name = SRR-based filename (entity name); sample_id = GSM # (tracking key)
+            name = clean_cell(row.get(name_col or "", "")) if name_col else ""
+            sample_id = clean_cell(row.get(sample_id_col or "", "")) if sample_id_col else ""
+            if not name:
+                name = sample_id  # backward compat: no name column
             link = clean_cell(row.get(link_col))
             synid = clean_cell(folder_synid_override or row.get(synid_col or "", ""))
             source_type = clean_cell(row.get(field_map.get("source_type", ""), ""))
@@ -62,20 +71,50 @@ def read_rows(path: str, folder_synid_override: Optional[str] = None) -> List[di
             if not any([name, link, synid]):
                 continue
             if not name:
-                raise ValueError(f"Missing sample_id/gsm on line {line_no}")
+                raise ValueError(f"Missing name/sample_id on line {line_no}")
             if not link:
                 raise ValueError(f"Missing link on line {line_no} (name={name!r})")
             if not synid:
                 raise ValueError(f"Missing synid on line {line_no} (name={name!r})")
-            rows.append({
-                "sample_id": name,
+            entry: dict = {
+                "name": name,
+                "sample_id": sample_id or name,
                 "link": link,
                 "synid": synid,
                 "source_type": source_type,
                 "source_value": source_value,
                 "run_accession": run_accession,
-            })
+            }
+            for col in _extra_cols:
+                entry[col] = clean_cell(row.get(field_map.get(col, ""), ""))
+            rows.append(entry)
     return rows
+
+
+def _build_file_annotations(row: dict) -> dict:
+    annotations: dict = {
+        "fileFormat": "fastq",
+        "resourceType": "experimentalData",
+        "dataSubtype": "raw",
+    }
+    for csv_key, synapse_key in (
+        ("sample_id", "sample_id"),
+        ("md5", "md5"),
+        ("file_size", "fileSize"),
+        ("species", "species"),
+        ("sex", "sex"),
+        ("run_type", "runType"),
+        ("assay", "assay"),
+        ("platform", "platform"),
+        ("read_count", "readCount"),
+        ("base_count", "baseCount"),
+        ("experiment_accession", "experimentAccession"),
+        ("ena_sample_accession", "enaSampleAccession"),
+    ):
+        value = row.get(csv_key, "")
+        if value:
+            annotations[synapse_key] = value
+    return annotations
 
 
 def list_child_name_to_id(syn: synapseclient.Synapse, parent_id: str) -> Dict[str, str]:
@@ -89,7 +128,12 @@ def list_child_name_to_id(syn: synapseclient.Synapse, parent_id: str) -> Dict[st
 
 
 def write_results(path: str, rows: List[dict]) -> None:
-    fieldnames = ["sample_id", "source_type", "source_value", "run_accession", "link", "synid", "created_synid", "status"]
+    fieldnames = [
+        "sample_id", "source_type", "source_value", "run_accession", "link",
+        "md5", "file_size", "species", "sex", "run_type", "assay", "platform",
+        "read_count", "base_count", "experiment_accession", "ena_sample_accession",
+        "synid", "created_synid", "status",
+    ]
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fieldnames)
         w.writeheader()
@@ -137,7 +181,7 @@ def main() -> int:
             return existing_by_parent[parent]
 
     def create_one(row: dict) -> dict:
-        name = row["sample_id"]
+        name = row.get("name") or row["sample_id"]
         url = row["link"]
         parent = row["synid"]
         result = dict(row)
@@ -150,6 +194,7 @@ def main() -> int:
             result.update({"created_synid": "", "status": "dry_run"})
             return result
         ent = File(path=url, name=name, parent=parent, synapseStore=False)
+        ent.annotations = _build_file_annotations(row)
         stored = syn.store(ent)
         result.update({"created_synid": stored.id, "status": "created"})
         if args.skip_existing:
