@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Sequence
+
+import pandas as pd
+import requests
+from geofetch import Geofetcher
+
+
+def combine_metadata_frames(metadata_frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
+    prepared: List[pd.DataFrame] = []
+    for idx, frame in enumerate(metadata_frames, start=1):
+        df = frame.copy()
+        df.insert(0, "geo_part", idx)
+        prepared.append(df)
+    if not prepared:
+        return pd.DataFrame()
+    return pd.concat(prepared, ignore_index=True, sort=False)
+
+
+def extract_geo_metadata(geo_accession: str) -> List[pd.DataFrame]:
+    gf = Geofetcher(just_metadata=True)
+    projects = gf.get_projects(geo_accession)
+    all_data = []
+    for project in projects:
+        sample_data = [sample.to_dict() for sample in projects[project].samples]
+        all_data.append(pd.DataFrame(sample_data))
+    return all_data
+
+
+def export_geo_metadata(geo_accession: str, outdir: str = ".") -> List[Path]:
+    metadata_dfs = extract_geo_metadata(geo_accession)
+    outdir_path = Path(outdir)
+    outdir_path.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for i, df in enumerate(metadata_dfs, start=1):
+        path = outdir_path / f"{geo_accession}_part{i}.csv"
+        df.to_csv(path, index=False)
+        paths.append(path)
+    return paths
+
+
+def _parse_geo_contributor(raw: str) -> str:
+    """Parse GEO SOFT contributor 'LastName,,FirstName' → 'FirstName LastName'."""
+    parts = [p.strip() for p in raw.split(",")]
+    last = parts[0] if parts else ""
+    first = parts[-1] if len(parts) > 1 else ""
+    return f"{first} {last}".strip() if first else last
+
+
+def _fetch_pubmed_citation(pmid: str, timeout: int = 30) -> str:
+    try:
+        r = requests.get(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+            params={"db": "pubmed", "id": pmid, "retmode": "json"},
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        doc = r.json().get("result", {}).get(pmid, {})
+        authors = doc.get("authors", [])
+        first_author = authors[0].get("name", "") if authors else ""
+        et_al = " et al." if len(authors) > 1 else ""
+        title = doc.get("title", "").rstrip(".")
+        source = doc.get("source", "")
+        pubdate = doc.get("pubdate", "")
+        year = pubdate.split()[0] if pubdate else ""
+        volume = doc.get("volume", "")
+        issue = doc.get("issue", "")
+        pages = doc.get("pages", "")
+        loc = f"{volume}({issue}):{pages}".strip("()")
+        eloc = next(
+            (e.get("value", "") for e in doc.get("articleids", []) if e.get("idtype") == "doi"),
+            "",
+        )
+        doi_str = f" doi: {eloc}" if eloc else ""
+        return f"{first_author}{et_al} ({year}). {title}. {source}. {loc}.{doi_str}".strip()
+    except Exception:
+        return ""
+
+
+def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str, Any]:
+    """Return series-level metadata from GEO SOFT + NCBI eutils + PubMed."""
+    result: Dict[str, Any] = {}
+
+    try:
+        soft = requests.get(
+            "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi",
+            params={"acc": geo_accession, "targ": "self", "form": "text", "view": "full"},
+            timeout=timeout,
+        )
+        soft.raise_for_status()
+        contributors, pubmed_ids = [], []
+        for line in soft.text.splitlines():
+            if line.startswith("!Series_contributor = "):
+                name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
+                if name:
+                    contributors.append(name)
+            elif line.startswith("!Series_pubmed_id = "):
+                pmid = line.split(" = ", 1)[1].strip()
+                if pmid:
+                    pubmed_ids.append(pmid)
+            elif line.startswith("!Series_status = "):
+                status = line.split(" = ", 1)[1].strip().lower()
+                result["is_public"] = status.startswith("public")
+        if contributors:
+            result["contributors"] = contributors
+        if pubmed_ids:
+            result["pubmed_ids"] = pubmed_ids
+    except Exception:
+        pass
+
+    try:
+        search = requests.get(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+            params={"db": "gds", "term": f"{geo_accession}[accn]", "retmode": "json"},
+            timeout=timeout,
+        )
+        search.raise_for_status()
+        gds_ids = search.json().get("esearchresult", {}).get("idlist", [])
+        if gds_ids:
+            gds_summary = requests.get(
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+                params={"db": "gds", "id": gds_ids[0], "retmode": "json"},
+                timeout=timeout,
+            )
+            gds_summary.raise_for_status()
+            doc = gds_summary.json().get("result", {}).get(gds_ids[0], {})
+            result["title"] = doc.get("title", "")
+            result["summary"] = doc.get("summary", "")
+            result["nsamples"] = doc.get("n_samples") or doc.get("nsamples") or 0
+            authors = [
+                a.get("name", "").strip()
+                for a in doc.get("authors", [])
+                if a.get("name", "").strip()
+            ]
+            if authors:
+                result["authors"] = authors
+    except Exception:
+        pass
+
+    for pmid in result.get("pubmed_ids", []):
+        citation = _fetch_pubmed_citation(pmid, timeout=timeout)
+        if citation:
+            result.setdefault("citations", []).append(citation)
+
+    return result

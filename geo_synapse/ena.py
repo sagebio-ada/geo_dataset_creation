@@ -1,35 +1,12 @@
-#!/usr/bin/env python3
-"""
-create_download_links_from_csv.py
-
-Build a download-link CSV from an input CSV containing one of the following:
-- GSM accessions
-- SRR/ERR/DRR run accessions
-- direct FASTQ/HTTP/FTP URLs
-
-Output CSV columns:
-  sample_id, name, source_type, source_value, run_accession, link, md5,
-  file_size, species, sex, run_type, assay, platform,
-  read_count, base_count, experiment_accession, ena_sample_accession
-
-  sample_id  - GSM accession (one per sample, shared across paired files)
-  name       - entity name derived from URL filename (e.g. SRR30675479_1.fastq.gz)
-
-Primary use cases:
-- standalone use on a one-column CSV of GSMs
-- use inside geo_to_synapse_dataset_workflow.py after GEO metadata extraction
-"""
-
 from __future__ import annotations
 
-import argparse
 import csv
 import random
 import re
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -46,7 +23,7 @@ SRX_IN_TEXT_RE = re.compile(r"\b(?:SRX|ERX|DRX)\d+\b", re.IGNORECASE)
 HTTP_RE = re.compile(r"^(?:https?|ftp)://", re.IGNORECASE)
 FASTQ_EXT_RE = re.compile(r"\.(?:fastq|fq)(?:\.gz|\.bz2|\.xz)?(?:\?.*)?$", re.IGNORECASE)
 
-ZERO_WIDTH = "\u200b\u200c\u200d\ufeff"
+ZERO_WIDTH = "​‌‍﻿"
 
 _ENA_RUN_FIELDS: Tuple[str, ...] = (
     "run_accession", "fastq_ftp", "fastq_md5", "fastq_bytes",
@@ -107,6 +84,12 @@ _VALID_SPECIES: FrozenSet[str] = frozenset({
     "Pan troglodytes", "Rattus norvegicus", "Rhesus macaque", "Sus scrofa",
 })
 
+_EMPTY_FILE_META: Dict[str, str] = {
+    "md5": "", "file_size": "", "species": "", "sex": "", "run_type": "",
+    "assay": "", "platform": "", "read_count": "", "base_count": "",
+    "experiment_accession": "", "ena_sample_accession": "",
+}
+
 
 def map_assay(library_strategy: str) -> str:
     return _LIBRARY_STRATEGY_TO_ASSAY.get(library_strategy.strip().lower(), "")
@@ -160,7 +143,7 @@ def normalize_accession(s: str) -> str:
 
 
 def dedupe_preserve_order(items: Iterable[str]) -> List[str]:
-    seen = set()
+    seen: Set[str] = set()
     out = []
     for x in items:
         if x not in seen:
@@ -201,7 +184,12 @@ def extract_sra_accessions_from_soft(soft_text: str) -> Tuple[Set[str], Set[str]
     return srrs, srxs
 
 
-def ena_filereport(session: requests.Session, accession: str, fields: Sequence[str], timeout: int = 30) -> List[Dict[str, str]]:
+def ena_filereport(
+    session: requests.Session,
+    accession: str,
+    fields: Sequence[str],
+    timeout: int = 30,
+) -> List[Dict[str, str]]:
     params = {
         "accession": accession,
         "result": "read_run",
@@ -215,11 +203,10 @@ def ena_filereport(session: requests.Session, accession: str, fields: Sequence[s
     if not lines:
         return []
     header = lines[0].split("\t")
-    rows: List[Dict[str, str]] = []
-    for ln in lines[1:]:
-        parts = ln.split("\t")
-        rows.append({header[i]: (parts[i] if i < len(parts) else "") for i in range(len(header))})
-    return rows
+    return [
+        {header[i]: (parts[i] if i < len(parts) else "") for i in range(len(header))}
+        for parts in (ln.split("\t") for ln in lines[1:])
+    ]
 
 
 def normalize_url(url: str) -> str:
@@ -237,9 +224,8 @@ def fastq_https_links_from_fastq_ftp(fastq_ftp_field: str) -> List[str]:
     out: List[str] = []
     for item in fastq_ftp_field.split(";"):
         item = clean_cell(item)
-        if not item:
-            continue
-        out.append(normalize_url(item if HTTP_RE.match(item) else f"https://{item}"))
+        if item:
+            out.append(normalize_url(item if HTTP_RE.match(item) else f"https://{item}"))
     return out
 
 
@@ -250,7 +236,6 @@ def semicolon_field(raw: str) -> List[str]:
 
 
 def _per_file_items(row: Dict[str, str], fallback_run: str) -> List[dict]:
-    """Build one dict per FASTQ file described by an ENA filereport row."""
     run_accession = normalize_accession(row.get("run_accession", fallback_run)) or fallback_run
     links = fastq_https_links_from_fastq_ftp(row.get("fastq_ftp", ""))
     md5s = semicolon_field(row.get("fastq_md5", ""))
@@ -275,7 +260,9 @@ def _per_file_items(row: Dict[str, str], fallback_run: str) -> List[dict]:
     ]
 
 
-def experiment_to_flat_links(session: requests.Session, experiment: str, timeout: int = 30) -> List[dict]:
+def experiment_to_flat_links(
+    session: requests.Session, experiment: str, timeout: int = 30
+) -> List[dict]:
     rows = ena_filereport(session, experiment, fields=list(_ENA_RUN_FIELDS), timeout=timeout)
     mapping: Dict[str, List[dict]] = {}
     for row in rows:
@@ -294,7 +281,9 @@ def experiment_to_flat_links(session: requests.Session, experiment: str, timeout
     return flat
 
 
-def run_to_flat_links(session: requests.Session, run: str, timeout: int = 30) -> List[dict]:
+def run_to_flat_links(
+    session: requests.Session, run: str, timeout: int = 30
+) -> List[dict]:
     rows = ena_filereport(session, run, fields=list(_ENA_RUN_FIELDS), timeout=timeout)
     flat: List[dict] = []
     seen: Set[str] = set()
@@ -306,7 +295,12 @@ def run_to_flat_links(session: requests.Session, run: str, timeout: int = 30) ->
     return flat
 
 
-def gsm_to_flat_links(session: requests.Session, gsm: str, timeout: int = 30, polite_jitter: Tuple[float, float] = (0.0, 0.15)) -> List[dict]:
+def gsm_to_flat_links(
+    session: requests.Session,
+    gsm: str,
+    timeout: int = 30,
+    polite_jitter: Tuple[float, float] = (0.0, 0.15),
+) -> List[dict]:
     if polite_jitter[1] > 0:
         time.sleep(random.uniform(polite_jitter[0], polite_jitter[1]))
     soft = fetch_gsm_soft(session, gsm, timeout=timeout)
@@ -341,15 +335,17 @@ def classify_value(value: str) -> Optional[str]:
     return None
 
 
-def detect_accession_column(headers: Sequence[str], rows: Sequence[dict]) -> Optional[Tuple[str, str]]:
+def detect_accession_column(
+    headers: Sequence[str], rows: Sequence[dict]
+) -> Optional[Tuple[str, str]]:
     preferred = [
-        "gsm", "sample_id", "sample", "geo_accession", "sample_geo_accession", "run_accession",
-        "srr", "fastq", "fastq_url", "download_link", "link", "url"
+        "gsm", "sample_id", "sample", "geo_accession", "sample_geo_accession",
+        "run_accession", "srr", "fastq", "fastq_url", "download_link", "link", "url",
     ]
     lower_to_actual = {str(h).strip().lower(): h for h in headers if h}
 
     def score_column(col: str) -> Tuple[float, Optional[str]]:
-        counts = {"gsm": 0, "run": 0, "experiment": 0, "fastq_url": 0}
+        counts: Dict[str, int] = {"gsm": 0, "run": 0, "experiment": 0, "fastq_url": 0}
         nonempty = 0
         for row in rows:
             val = clean_cell(row.get(col, ""))
@@ -382,13 +378,14 @@ def detect_accession_column(headers: Sequence[str], rows: Sequence[dict]) -> Opt
 
 
 def read_source_rows(path: str, source_column: Optional[str] = None) -> List[dict]:
+    import csv as _csv
     with open(path, newline="", encoding="utf-8-sig") as f:
         sample = f.read(4096)
         f.seek(0)
         first_line = sample.splitlines()[0].strip() if sample.splitlines() else ""
         if source_column is None and classify_value(first_line):
             out = []
-            reader = csv.reader(f)
+            reader = _csv.reader(f)
             for i, row in enumerate(reader, start=1):
                 if not row:
                     continue
@@ -401,7 +398,7 @@ def read_source_rows(path: str, source_column: Optional[str] = None) -> List[dic
                 out.append({"sample_id": normalize_accession(raw), "source_type": kind, "source_value": raw})
             return out
 
-        reader = csv.DictReader(f)
+        reader = _csv.DictReader(f)
         if not reader.fieldnames:
             raise ValueError("Input CSV appears to have no header row")
         field_map = {h.strip().lower(): h for h in reader.fieldnames if h}
@@ -411,13 +408,15 @@ def read_source_rows(path: str, source_column: Optional[str] = None) -> List[dic
         if source_column:
             key = source_column.strip().lower()
             if key not in field_map:
-                raise ValueError(f"Missing source column {source_column!r}. Found headers: {reader.fieldnames}")
+                raise ValueError(
+                    f"Missing source column {source_column!r}. Found headers: {reader.fieldnames}"
+                )
             actual_col = field_map[key]
         else:
             detected = detect_accession_column(reader.fieldnames, buffered_rows)
             if not detected:
                 raise ValueError(
-                    "Could not detect a GSM, SRR/ERR/DRR, SRX/ERX/DRX, or FASTQ URL column in the input CSV."
+                    "Could not detect a GSM, SRR/ERR/DRR, SRX/ERX/DRX, or FASTQ URL column."
                 )
             actual_col, detected_kind = detected
 
@@ -434,14 +433,9 @@ def read_source_rows(path: str, source_column: Optional[str] = None) -> List[dic
         return out
 
 
-_EMPTY_FILE_META: Dict[str, str] = {
-    "md5": "", "file_size": "", "species": "", "sex": "", "run_type": "",
-    "assay": "", "platform": "", "read_count": "", "base_count": "",
-    "experiment_accession": "", "ena_sample_accession": "",
-}
-
-
-def source_to_flat_links(session: requests.Session, row: dict, timeout: int) -> List[dict]:
+def source_to_flat_links(
+    session: requests.Session, row: dict, timeout: int
+) -> List[dict]:
     kind = row["source_type"]
     value = row["source_value"]
     normalized = normalize_accession(value)
@@ -457,13 +451,13 @@ def source_to_flat_links(session: requests.Session, row: dict, timeout: int) -> 
 
 
 def _name_from_link(link: str) -> str:
-    """Return the URL filename (e.g. SRR30675479_1.fastq.gz) to use as the entity name."""
-    from urllib.parse import urlparse
     path = urlparse(link).path
     return path.rstrip("/").rsplit("/", 1)[-1] if "/" in path else path
 
 
-def build_rows(source_rows: Sequence[dict], workers: int, timeout: int) -> Tuple[List[dict], List[Tuple[str, str]]]:
+def build_rows(
+    source_rows: Sequence[dict], workers: int, timeout: int
+) -> Tuple[List[dict], List[Tuple[str, str]]]:
     per_source: Dict[Tuple[str, str], List[dict]] = {}
     failures: List[Tuple[str, str]] = []
     with make_session() as session:
@@ -472,7 +466,6 @@ def build_rows(source_rows: Sequence[dict], workers: int, timeout: int) -> Tuple
                 ex.submit(source_to_flat_links, session, row, timeout): (row["sample_id"], row["source_value"])
                 for row in source_rows
             }
-            row_by_key = {(row["sample_id"], row["source_value"]): row for row in source_rows}
             for fut in as_completed(fut_map):
                 key = fut_map[fut]
                 try:
@@ -483,8 +476,7 @@ def build_rows(source_rows: Sequence[dict], workers: int, timeout: int) -> Tuple
     out: List[dict] = []
     for row in source_rows:
         key = (row["sample_id"], row["source_value"])
-        flat = per_source.get(key, [])
-        for file_item in flat:
+        for file_item in per_source.get(key, []):
             out.append({
                 "sample_id": row["sample_id"],
                 "name": _name_from_link(file_item["link"]) or row["sample_id"],
@@ -493,48 +485,3 @@ def build_rows(source_rows: Sequence[dict], workers: int, timeout: int) -> Tuple
                 **file_item,
             })
     return out, failures
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Build download links from GSM/SRR/experiment/FASTQ URL input.")
-    ap.add_argument("--input", required=True, help="Input CSV path")
-    ap.add_argument("--out", default="download_links.csv", help="Output CSV path")
-    ap.add_argument("--source-column", help="Optional explicit column to use from the input CSV")
-    ap.add_argument("--timeout", type=int, default=30, help="HTTP timeout seconds per request")
-    ap.add_argument("--workers", type=int, default=12, help="Concurrent workers")
-    args = ap.parse_args()
-
-    try:
-        source_rows = read_source_rows(args.input, source_column=args.source_column)
-    except Exception as e:
-        print(f"Error reading input CSV: {e}", file=sys.stderr)
-        return 2
-
-    if not source_rows:
-        print("No supported accessions or URLs found in input.", file=sys.stderr)
-        return 2
-
-    rows, failures = build_rows(source_rows, workers=args.workers, timeout=args.timeout)
-    if not rows:
-        print("No download links found for any input rows.", file=sys.stderr)
-        return 3
-
-    with open(args.out, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=[
-            "sample_id", "name", "source_type", "source_value", "run_accession", "link",
-            "md5", "file_size", "species", "sex", "run_type", "assay", "platform",
-            "read_count", "base_count", "experiment_accession", "ena_sample_accession",
-        ])
-        w.writeheader()
-        w.writerows(rows)
-
-    print(f"Wrote {len(rows)} rows to {args.out}")
-    if failures:
-        print(f"Failed inputs: {len(failures)}", file=sys.stderr)
-        for sample_id, err in failures[:20]:
-            print(f"[FAIL] {sample_id}: {err}", file=sys.stderr)
-    return 0 if not failures else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
