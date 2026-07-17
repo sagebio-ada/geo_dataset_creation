@@ -29,7 +29,8 @@ _ENA_RUN_FIELDS: Tuple[str, ...] = (
     "run_accession", "fastq_ftp", "fastq_md5", "fastq_bytes",
     "scientific_name", "sex", "library_layout", "library_strategy",
     "instrument_model", "read_count", "base_count",
-    "experiment_accession", "secondary_sample_accession",
+    "experiment_accession", "secondary_sample_accession", "sample_accession",
+    "library_selection", "library_source", "sample_title",
 )
 
 _LIBRARY_STRATEGY_TO_ASSAY: Dict[str, str] = {
@@ -55,19 +56,31 @@ _LIBRARY_STRATEGY_TO_ASSAY: Dict[str, str] = {
 _INSTRUMENT_MODEL_TO_PLATFORM: Dict[str, str] = {
     "illumina genome analyzer iix": "Illumina Genome Analyzer IIx",
     "illumina hiseq 2000": "Illumina HiSeq 2000",
+    "hiseq 2000": "Illumina HiSeq 2000",
     "illumina hiseq 2500": "Illumina HiSeq 2500",
+    "hiseq 2500": "Illumina HiSeq 2500",
     "illumina hiseq 3000": "Illumina HiSeq 3000",
+    "hiseq 3000": "Illumina HiSeq 3000",
     "illumina hiseq 4000": "Illumina HiSeq 4000",
+    "hiseq 4000": "Illumina HiSeq 4000",
     "illumina hiseq x ten": "Illumina HiSeq X",
     "illumina hiseq x": "Illumina HiSeq X",
     "illumina miseq": "Illumina MiSeq",
+    "miseq": "Illumina MiSeq",
     "illumina nextseq 1000": "Illumina NextSeq 1000",
+    "nextseq 1000": "Illumina NextSeq 1000",
     "illumina nextseq 2000": "Illumina NextSeq 2000",
+    "nextseq 2000": "Illumina NextSeq 2000",
     "illumina nextseq 500": "Illumina NextSeq 500",
+    "nextseq 500": "Illumina NextSeq 500",
     "illumina nextseq 550": "Illumina NextSeq 550",
+    "nextseq 550": "Illumina NextSeq 550",
     "illumina novaseq 6000": "Illumina NovaSeq 6000",
+    "novaseq 6000": "Illumina NovaSeq 6000",
     "illumina novaseq x plus": "Illumina NovaSeq X Plus",
+    "novaseq x plus": "Illumina NovaSeq X Plus",
     "illumina novaseq x": "Illumina NovaSeq X",
+    "novaseq x": "Illumina NovaSeq X",
     "bgiseq-500": "BGISEQ-500",
     "gridion": "Oxford Nanopore",
     "minion": "Oxford Nanopore",
@@ -87,7 +100,8 @@ _VALID_SPECIES: FrozenSet[str] = frozenset({
 _EMPTY_FILE_META: Dict[str, str] = {
     "md5": "", "file_size": "", "species": "", "sex": "", "run_type": "",
     "assay": "", "platform": "", "read_count": "", "base_count": "",
-    "experiment_accession": "", "ena_sample_accession": "",
+    "experiment_accession": "", "ena_sample_accession": "", "biosample_accession": "",
+    "library_selection": "", "library_source": "", "sample_title": "",
 }
 
 
@@ -251,13 +265,25 @@ def _per_file_items(row: Dict[str, str], fallback_run: str) -> List[dict]:
         "base_count": row.get("base_count", ""),
         "experiment_accession": row.get("experiment_accession", ""),
         "ena_sample_accession": row.get("secondary_sample_accession", ""),
+        "biosample_accession": row.get("sample_accession", ""),
+        "library_selection": row.get("library_selection", ""),
+        "library_source": row.get("library_source", ""),
+        "sample_title": row.get("sample_title", ""),
     }
-    return [
-        {**shared, "link": lk,
-         "md5": md5s[i] if i < len(md5s) else "",
-         "file_size": sizes[i] if i < len(sizes) else ""}
-        for i, lk in enumerate(links)
-    ]
+    is_paired = row.get("library_layout", "").strip().upper() == "PAIRED"
+    out = []
+    for i, lk in enumerate(links):
+        # For paired-end runs, skip the interleaved file (no _1/_2 suffix).
+        # ENA auto-generates SRRxxxxxx.fastq.gz alongside _1/_2; tools expect separate files.
+        if is_paired:
+            fname = _name_from_link(lk)
+            if not (fname.endswith("_1.fastq.gz") or fname.endswith("_2.fastq.gz")
+                    or fname.endswith("_1.fq.gz") or fname.endswith("_2.fq.gz")):
+                continue
+        out.append({**shared, "link": lk,
+                    "md5": md5s[i] if i < len(md5s) else "",
+                    "file_size": sizes[i] if i < len(sizes) else ""})
+    return out
 
 
 def experiment_to_flat_links(

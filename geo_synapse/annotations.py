@@ -66,6 +66,59 @@ _PORTAL_SCHEMA_ENUMS: Dict[str, List[str]] = {
 
 _INTEGER_FIELDS = frozenset({"individualCount", "specimenCount", "yearProcessed"})
 
+_AGE_GROUP_BREAKPOINTS = [(1, "Infant"), (11, "Child"), (17, "Adolescent")]
+
+_MANIFESTATION_LOWER = {
+    m.lower(): m for m in [
+        "Atypical Neurofibroma",
+        "Atypical Neurofibromatous Neoplasm with Uncertain Biologic Potential (ANNUBP)",
+        "Behavioral", "Breast Cancer", "Cognition", "Cutaneous Neurofibroma", "Glioma",
+        "High-Grade Glioma", "Juvenile Myelomonocytic Leukemia (JMML)", "Low-Grade Glioma",
+        "Malignant Peripheral Nerve Sheath Tumor (MPNST)", "Melanoma", "Memory",
+        "Meningioma", "Pain", "Plexiform Neurofibroma", "Quality of Life", "Schwannoma",
+        "Spinal Meningioma (SMN)", "Vision Loss",
+    ]
+}
+
+
+def _infer_extra_annotations(
+    accession: str,
+    is_public: bool,
+    download_rows: Optional[Sequence[dict]],
+) -> Dict[str, Any]:
+    """Infer dataset-level annotations derivable from accession, access type, and per-file data."""
+    extras: Dict[str, Any] = {}
+
+    extras["alternateName"] = [accession]
+
+    if is_public:
+        extras["license"] = ["CC-BY 4.0"]
+
+    if not download_rows:
+        return extras
+
+    # ageGroup from uniform numeric age
+    ages = {str(r.get("age", "")).strip() for r in download_rows if str(r.get("age", "")).strip()}
+    if len(ages) == 1:
+        try:
+            age = float(next(iter(ages)))
+            group = "Adult"
+            for cutoff, label in _AGE_GROUP_BREAKPOINTS:
+                if age <= cutoff:
+                    group = label
+                    break
+            extras["ageGroup"] = [group]
+        except ValueError:
+            pass
+
+    # manifestation from disease values matched against portal enum
+    diseases = {str(r.get("disease", "")).strip() for r in download_rows if r.get("disease")}
+    matched = sorted({_MANIFESTATION_LOWER[d.lower()] for d in diseases if d.lower() in _MANIFESTATION_LOWER})
+    if matched:
+        extras["manifestation"] = matched
+
+    return extras
+
 
 def auto_extract_portal_annotations(
     geo_accession: str,
@@ -152,6 +205,75 @@ def auto_extract_portal_annotations(
         annotations["dataType"] = data_types
 
     annotations["externalRepositoryUri"] = [f"geo:{geo_accession}"]
+
+    is_public = series_meta.get("is_public", False)
+    for k, v in _infer_extra_annotations(geo_accession, is_public, download_rows).items():
+        if k not in annotations:
+            annotations[k] = v
+
+    return annotations
+
+
+def auto_extract_srp_annotations(
+    srp_accession: str,
+    study_meta: Dict[str, Any],
+    download_rows: Optional[Sequence[dict]] = None,
+) -> Dict[str, Any]:
+    """Derive PortalDataset annotations from SRA study metadata and ENA download rows."""
+    annotations: Dict[str, Any] = {}
+
+    if download_rows:
+        orgs = sorted({
+            str(r.get("species", "")).strip()
+            for r in download_rows
+            if str(r.get("species", "")).strip()
+        })
+        if orgs:
+            annotations["species"] = orgs
+
+    strategies = study_meta.get("library_strategies") or []
+    if strategies:
+        annotations["measurementTechnique"] = strategies
+
+    if study_meta.get("title"):
+        annotations["title"] = [study_meta["title"]]
+    if study_meta.get("summary"):
+        summary = study_meta["summary"]
+        annotations["description"] = summary[:497] + "..." if len(summary) > 500 else summary
+
+    creators = study_meta.get("contributors") or []
+    if creators:
+        annotations["creator"] = creators if isinstance(creators, list) else [creators]
+
+    if study_meta.get("citations"):
+        annotations["citation"] = study_meta["citations"][0]
+
+    nsamples = study_meta.get("nsamples")
+    if nsamples:
+        annotations["specimenCount"] = int(nsamples)
+
+    assays: set = set()
+    if download_rows:
+        assays = {str(r.get("assay", "")).strip() for r in download_rows if r.get("assay")}
+    data_types = sorted({_ASSAY_TO_DATA_TYPE[a] for a in assays if a in _ASSAY_TO_DATA_TYPE})
+    if data_types:
+        annotations["dataType"] = data_types
+
+    if study_meta.get("first_public"):
+        try:
+            annotations["yearProcessed"] = int(str(study_meta["first_public"])[:4])
+        except Exception:
+            pass
+
+    uri = [f"sra:{srp_accession}"]
+    if study_meta.get("bioproject"):
+        uri.append(f"bioproject:{study_meta['bioproject']}")
+    annotations["externalRepositoryUri"] = uri
+
+    is_public = study_meta.get("is_public", True)
+    for k, v in _infer_extra_annotations(srp_accession, is_public, download_rows).items():
+        if k not in annotations:
+            annotations[k] = v
 
     return annotations
 

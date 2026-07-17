@@ -17,6 +17,10 @@ _DOWNLOAD_CSV_FIELDS = [
     "sample_id", "name", "source_type", "source_value", "run_accession", "link",
     "md5", "file_size", "species", "sex", "run_type", "assay", "platform",
     "read_count", "base_count", "experiment_accession", "ena_sample_accession",
+    "biosample_accession", "tissue", "cell_line", "cell_type", "cell_subtype",
+    "disease", "treatment", "age", "developmental_stage", "biomaterial_provider",
+    "library_selection", "library_source", "sample_title",
+    "tumor_type", "organ",
     "synid",
 ]
 
@@ -51,10 +55,33 @@ def _build_file_annotations(row: dict) -> dict:
         ("base_count", "baseCount"),
         ("experiment_accession", "experimentAccession"),
         ("ena_sample_accession", "enaSampleAccession"),
+        ("biosample_accession", "biosampleAccession"),
+        ("biosample_accession", "specimenID"),
+        ("sample_id", "individualID"),
+        ("tissue", "tissue"),
+        ("cell_line", "cellLine"),
+        ("cell_type", "cellType"),
+        ("cell_subtype", "cellSubtype"),
+        ("disease", "diagnosis"),
+        ("treatment", "treatment"),
+        ("age", "age"),
+        ("developmental_stage", "developmentalStage"),
+        ("library_selection", "libraryPreparationMethod"),
+        ("library_source", "librarySource"),
+        ("sample_title", "sampleDescription"),
     ):
         value = row.get(csv_key, "")
         if value:
             annotations[synapse_key] = value
+
+    # Semicolon-delimited fields from MC2 curator table — store as lists
+    for csv_key, synapse_key in (
+        ("tumor_type", "tumorType"),
+        ("organ", "organ"),
+    ):
+        value = row.get(csv_key, "")
+        if value:
+            annotations[synapse_key] = [v.strip() for v in value.split(";") if v.strip()]
     return annotations
 
 
@@ -120,10 +147,8 @@ def read_link_rows(path: str, folder_synid_override: Optional[str] = None) -> Li
         if not folder_synid_override and not synid_col:
             raise ValueError(f"Missing column 'synid'. Headers: {reader.fieldnames}")
 
-        _extra_cols = [
-            "md5", "file_size", "species", "sex", "run_type", "assay", "platform",
-            "read_count", "base_count", "experiment_accession", "ena_sample_accession",
-        ]
+        _handled = {"name", "sample_id", "link", "synid", "source_type", "source_value", "run_accession"}
+        _extra_cols = [f for f in _DOWNLOAD_CSV_FIELDS if f not in _handled]
         for line_no, row in enumerate(reader, start=2):
             name = clean_cell(row.get(name_col or "", "")) if name_col else ""
             sample_id = clean_cell(row.get(sample_id_col or "", "")) if sample_id_col else ""
@@ -181,7 +206,13 @@ def create_link_entities_parallel(
         parent = row["synid"]
         existing = get_existing(parent)
         if skip_existing and name in existing:
-            result.update({"created_synid": existing[name], "status": "skipped_existing"})
+            eid = existing[name]
+            ent = syn.get(eid, downloadFile=False)
+            merged = dict(ent.annotations or {})
+            merged.update(_build_file_annotations(row))
+            ent.annotations = merged
+            syn.store(ent)
+            result.update({"created_synid": eid, "status": "updated_existing"})
             return result
         ent = File(path=link, name=name, parent=parent, synapseStore=False)
         ent.annotations = _build_file_annotations(row)
@@ -246,6 +277,57 @@ def add_new_entities_to_dataset(
     return created_ids
 
 
+def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
+    """Walk up the Synapse hierarchy and return the Project entity.
+
+    Uses the REST API directly so that it works for all entity types
+    including Dataset (which the older syn.get() cannot read).
+    """
+    current_id = entity_id
+    for _ in range(20):
+        entity = syn.restGET(f"/entity/{current_id}")
+        concrete_type = entity.get("concreteType", "")
+        if concrete_type.split(".")[-1] == "Project":
+            # Return a minimal proxy with .id and .concreteType
+            class _Project:
+                pass
+            p = _Project()
+            p.id = entity["id"]
+            p.concreteType = concrete_type
+            return p
+        parent_id = entity.get("parentId")
+        if not parent_id or parent_id == current_id:
+            break
+        current_id = parent_id
+    # Fallback: return whatever we landed on
+    class _Entity:
+        pass
+    e = _Entity()
+    e.id = current_id
+    e.concreteType = entity.get("concreteType", "")
+    return e
+
+
+def find_or_create_folder(
+    syn: synapseclient.Synapse, name: str, parent_id: str
+) -> str:
+    """Return synID of a folder named *name* under *parent_id*, creating it if absent."""
+    import synapseclient as _sc
+    for child in syn.getChildren(parent_id, includeTypes=["folder"]):
+        if child["name"] == name:
+            return child["id"]
+    return syn.store(_sc.Folder(name=name, parent=parent_id)).id
+
+
+def create_synapse_dataset(
+    syn: synapseclient.Synapse, name: str, parent_id: str
+) -> str:
+    """Create a new empty Synapse Dataset entity and return its synID."""
+    ds = Dataset(name=name, parent_id=parent_id)
+    ds.store(synapse_client=syn)
+    return ds.id
+
+
 def derive_synapse_annotations(
     syn: synapseclient.Synapse,
     dataset_synid: str,
@@ -254,15 +336,12 @@ def derive_synapse_annotations(
     """Derive PortalDataset fields that can be read directly from Synapse."""
     annotations: Dict[str, Any] = {}
 
-    ent = syn.get(dataset_synid, downloadFile=False)
-    current = ent
-    while getattr(current, "concreteType", "").split(".")[-1] != "Project":
-        parent = syn.get(current.parentId, downloadFile=False)
-        if parent.id == current.id:
-            break
-        current = parent
-    if getattr(current, "concreteType", "").split(".")[-1] == "Project":
-        annotations["studyId"] = [current.id]
+    try:
+        project = find_project(syn, dataset_synid)
+        if getattr(project, "concreteType", "").split(".")[-1] == "Project":
+            annotations["studyId"] = [project.id]
+    except Exception:
+        pass
 
     if series_meta is not None and "is_public" in series_meta:
         annotations["accessType"] = ["Open Access" if series_meta["is_public"] else "Controlled Access"]
@@ -299,12 +378,24 @@ def apply_dataset_annotations(
 def make_entities_public(
     syn: synapseclient.Synapse, dataset_synid: str, folder_synid: str
 ) -> int:
-    """Grant anonymous READ+DOWNLOAD to the dataset and all link entities in the folder."""
+    """Set public access on the dataset and all link entities in the folder.
+
+    Synapse's REST API restricts DOWNLOAD to specific teams; the two built-in
+    public principals are limited to READ only:
+    - PUBLIC (273948):              READ → "Anyone on the web: Can view"
+    - AUTHENTICATED_USERS (273949): READ → registered users can view
+
+    The "All registered Synapse Users: Can Download" toggle must be set
+    via the Synapse web UI sharing dialog (uses an internal open-data flag
+    not exposed in the REST ACL endpoint).
+    """
     PUBLIC = 273948
+    AUTHENTICATED_USERS = 273949
     ids = [dataset_synid] + [c["id"] for c in syn.getChildren(folder_synid)]
 
     def _grant(eid: str) -> None:
-        syn.setPermissions(eid, principalId=PUBLIC, accessType=["READ", "DOWNLOAD"])
+        syn.setPermissions(eid, principalId=PUBLIC, accessType=["READ"])
+        syn.setPermissions(eid, principalId=AUTHENTICATED_USERS, accessType=["READ"])
 
     failures = 0
     with ThreadPoolExecutor(max_workers=16) as ex:
@@ -313,6 +404,6 @@ def make_entities_public(
             try:
                 fut.result()
             except Exception as e:
-                print(f"Warning: could not make {futs[fut]} public: {e}", file=sys.stderr)
+                print(f"Warning: could not set public access on {futs[fut]}: {e}", file=sys.stderr)
                 failures += 1
     return len(ids) - failures
