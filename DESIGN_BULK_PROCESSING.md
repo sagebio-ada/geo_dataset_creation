@@ -130,12 +130,12 @@ A 50-accession dry run was performed against the 945 parseable rows. The primary
 
 | # | Status | Issue |
 |---|--------|-------|
-| 1 | **Blocker** | DatasetCollection step not built in `bulk_workflow.py` — after creating each Dataset entity, add it to the MC2 DatasetCollection in `syn21498902` (required for Croissant metadata generation) |
-| 2 | **Blocker** | `downloadSynId` not written to manifest `syn53478774` — the portal table is truncated on each sync, so the ID is lost unless it also goes into the durable manifest |
-| 3 | Prereq | "No download links" outcome should log as `no_raw_data`, not as an error |
-| 4 | Prereq | Confirm `Datasets/` folder placement is acceptable across all 20+ MC2 center projects before running at scale |
-| 5 | Todo | Make `geo_synapse` pip-installable (`pyproject.toml`) for use as a dependency in mc2-center-dcc |
-| 6 | Todo | Decide DatasetCollection scope: GEO/SRA datasets only, or all Synapse-native MC2 datasets too? |
+| 1 | **Done** | DatasetCollection step added to `bulk_workflow.py` — after each successful run, the new Dataset is added to collection `syn21498902`; GEO/SRA scope only |
+| 2 | **Phase 2** | `downloadSynId` not written to manifest `syn53478774` — `syn53478774` is a CSV FileEntity (not a queryable table), so write-back requires a different approach and is deferred to mc2-center-dcc Phase 2 work |
+| 3 | **Done** | "No download links" now returns `no_raw_data=True` (not an error); bulk workflow logs it as `NO_RAW_DATA` and excludes it from the error count and table update |
+| 4 | **Done** | `find_or_create_folder` is now case-insensitive; `_DATASETS_FOLDER` changed to lowercase `"datasets"` to match existing project folder convention |
+| 5 | **Done** | `pyproject.toml` added — `pip install -e .` makes `geo_synapse` importable; `geo-synapse` and `geo-synapse-bulk` entry points exposed |
+| 6 | **Done** | DatasetCollection scope resolved: GEO/SRA datasets only (datasets already in Synapse are not re-added) |
 
 ---
 
@@ -143,12 +143,15 @@ A 50-accession dry run was performed against the 945 parseable rows. The primary
 
 ### Phase 1 — One-time backlog (this repo)
 
-- Resolve open issues #1–4
-- Add DatasetCollection step to `bulk_workflow.py`
-- Add `set_manifest_download_synid()` to write `downloadSynId` to `syn53478774`
-- Run `bulk_workflow.py` against all 945 parseable rows
-- Verify `downloadSynId` written correctly in both table and manifest
-- Backfill the 8 already-indexed datasets into the DatasetCollection
+- [x] Resolve issues #1, 3, 4, 5, 6
+- [x] DatasetCollection step in `bulk_workflow.py`
+- [x] `no_raw_data` logged separately from errors
+- [x] Case-insensitive `datasets` folder lookup
+- [x] `pyproject.toml` for pip-installability
+- [ ] Run `bulk_workflow.py` against all 945 parseable rows
+- [ ] Verify `downloadSynId` written correctly in the MC2 table
+- [ ] Backfill the 8 already-indexed datasets into the DatasetCollection
+- [ ] Resolve issue #2 (manifest write-back) as part of mc2-center-dcc Phase 2
 
 ### Phase 2 — Ongoing new GEO deposits (mc2-center-dcc)
 
