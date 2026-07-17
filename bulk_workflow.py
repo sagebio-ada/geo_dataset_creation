@@ -75,17 +75,17 @@ def main() -> int:
     syn.login()
 
     print(f"Querying {args.table_synid} for unprocessed GEO/SRA rows...")
-    rows = query_unprocessed(syn, args.table_synid)
+    all_rows = query_unprocessed(syn, args.table_synid)
+    total_parseable = len(all_rows)
 
     if args.accession:
-        rows = [r for r in rows if r["accession"] == args.accession.strip().upper()]
+        rows = [r for r in all_rows if r["accession"] == args.accession.strip().upper()]
     elif args.limit:
-        rows = rows[: args.limit]
+        rows = all_rows[: args.limit]
+    else:
+        rows = all_rows
 
-    skipped_parse = len(query_unprocessed(syn, args.table_synid)) - len(rows) \
-        if not args.accession else 0
-    print(f"Found {len(rows)} accessions to process"
-          + (f" ({skipped_parse} skipped — ambiguous links)" if skipped_parse else "") + ".")
+    print(f"Found {total_parseable} parseable accessions; processing {len(rows)}.")
 
     log_rows = []
 

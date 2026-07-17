@@ -288,11 +288,11 @@ def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
         entity = syn.restGET(f"/entity/{current_id}")
         concrete_type = entity.get("concreteType", "")
         if concrete_type.split(".")[-1] == "Project":
-            # Return a minimal proxy with .id and .concreteType
             class _Project:
                 pass
             p = _Project()
             p.id = entity["id"]
+            p.name = entity.get("name", "")
             p.concreteType = concrete_type
             return p
         parent_id = entity.get("parentId")
@@ -304,6 +304,7 @@ def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
         pass
     e = _Entity()
     e.id = current_id
+    e.name = entity.get("name", "")
     e.concreteType = entity.get("concreteType", "")
     return e
 
