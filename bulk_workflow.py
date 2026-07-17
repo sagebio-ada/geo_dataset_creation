@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""
+Bulk GEO/SRA → Synapse workflow driven by the MC2 datasets table.
+
+Reads unprocessed GEO/SRA rows from the MC2 table (syn21897968 by default),
+creates a Synapse Dataset entity + links folder for each accession, runs the
+full indexing workflow, and writes the new Dataset synID back to the table.
+
+Steps per accession:
+  1. Parse GEO/SRP accession from externalLink
+  2. Walk up from datasetId → find parent project
+  3. Find or create a "Datasets" folder under that project
+  4. Create a Dataset entity named {accession} under "Datasets"
+  5. Create a {accession}_links folder under "Datasets"
+  6. Run the full workflow (ENA links, BioSample, annotations)
+  7. Update downloadSynId in the MC2 table
+
+Rows with ambiguous accessions (SRX, PRJNA, etc.) are skipped automatically.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+
+import synapseclient
+
+from geo_synapse.mc2_table import query_unprocessed, set_download_synid
+from geo_synapse.pipeline import run_one
+from geo_synapse.synapse_ops import (
+    create_synapse_dataset,
+    find_or_create_folder,
+    find_project,
+)
+
+_MC2_TABLE_SYNID = "syn21897968"
+_DATASETS_FOLDER = "Datasets"
+
+_LOG_FIELDS = [
+    "accession", "dataset_synid", "folder_synid",
+    "project_synid", "created", "updated", "failed",
+    "skipped", "added_to_dataset", "error",
+]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Bulk-index GEO/SRA datasets from the MC2 Synapse table."
+    )
+    ap.add_argument("--table-synid", default=_MC2_TABLE_SYNID,
+                    help="MC2 datasets table synId")
+    ap.add_argument("--outdir", default="runs",
+                    help="Root directory for per-accession output files")
+    ap.add_argument("--workers", type=int, default=12,
+                    help="Concurrent ENA/Synapse workers per accession")
+    ap.add_argument("--timeout", type=int, default=30,
+                    help="HTTP timeout in seconds")
+    ap.add_argument("--limit", type=int, default=None,
+                    help="Process at most N accessions (useful for testing)")
+    ap.add_argument("--accession", default=None,
+                    help="Process only this accession (overrides --limit)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="Resolve metadata and write CSVs but make no Synapse changes")
+    ap.add_argument("--skip-table-update", action="store_true",
+                    help="Do not write downloadSynId back to the MC2 table")
+    args = ap.parse_args()
+
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    log_path = outdir / "bulk_run_log.csv"
+
+    syn = synapseclient.Synapse(skip_checks=True)
+    syn.login()
+
+    print(f"Querying {args.table_synid} for unprocessed GEO/SRA rows...")
+    rows = query_unprocessed(syn, args.table_synid)
+
+    if args.accession:
+        rows = [r for r in rows if r["accession"] == args.accession.strip().upper()]
+    elif args.limit:
+        rows = rows[: args.limit]
+
+    skipped_parse = len(query_unprocessed(syn, args.table_synid)) - len(rows) \
+        if not args.accession else 0
+    print(f"Found {len(rows)} accessions to process"
+          + (f" ({skipped_parse} skipped — ambiguous links)" if skipped_parse else "") + ".")
+
+    log_rows = []
+
+    for i, row in enumerate(rows, 1):
+        accession = row["accession"]
+        dataset_entity_id = row["dataset_entity_id"]
+        print(f"\n[{i}/{len(rows)}] {accession}  (source entity: {dataset_entity_id})")
+
+        new_dataset_synid = "dry_run"
+        links_folder_synid = "dry_run"
+        project_synid = ""
+
+        try:
+            project = find_project(syn, dataset_entity_id)
+            project_synid = project.id
+            print(f"  Project: {project_synid} ({project.name[:60]})")
+
+            if not args.dry_run:
+                datasets_folder_id = find_or_create_folder(syn, _DATASETS_FOLDER, project_synid)
+                links_folder_synid = find_or_create_folder(
+                    syn, f"{accession}_links", datasets_folder_id
+                )
+                new_dataset_synid = create_synapse_dataset(syn, accession, datasets_folder_id)
+                print(f"  Dataset: {new_dataset_synid}  Folder: {links_folder_synid}")
+
+            result = run_one(
+                syn=syn if not args.dry_run else None,
+                accession=accession,
+                folder_synid=links_folder_synid,
+                dataset_synid=new_dataset_synid,
+                outdir=outdir / accession,
+                workers=args.workers,
+                timeout=args.timeout,
+                dry_run=args.dry_run,
+            )
+            result["project_synid"] = project_synid
+
+            if not args.dry_run and not args.skip_table_update and not result["error"]:
+                set_download_synid(
+                    syn, args.table_synid,
+                    row["row_id"], row["row_version"],
+                    new_dataset_synid,
+                )
+                print(f"  MC2 table updated: downloadSynId = {new_dataset_synid}")
+
+        except Exception as e:
+            result = {
+                "accession": accession,
+                "dataset_synid": new_dataset_synid,
+                "folder_synid": links_folder_synid,
+                "project_synid": project_synid,
+                "created": 0, "updated": 0, "failed": 0,
+                "skipped": 0, "added_to_dataset": 0,
+                "error": str(e),
+            }
+
+        status = "ERROR" if result.get("error") else "OK"
+        print(f"  → {status}  created={result.get('created', 0)}  "
+              f"updated={result.get('updated', 0)}  "
+              f"failed={result.get('failed', 0)}"
+              + (f"  error={result['error']}" if result.get("error") else ""))
+
+        log_rows.append(result)
+
+    # Write run log
+    with open(log_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=_LOG_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(log_rows)
+
+    total = len(log_rows)
+    errors = sum(1 for r in log_rows if r.get("error"))
+    print(f"\n{'DRY RUN ' if args.dry_run else ''}Done: {total} processed, "
+          f"{errors} errors.  Log: {log_path}")
+    return 0 if errors == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
