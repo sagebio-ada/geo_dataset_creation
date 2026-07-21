@@ -64,7 +64,7 @@ def query_unprocessed(
     Rows where the accession cannot be reliably parsed are silently skipped.
     """
     results = syn.tableQuery(
-        f"SELECT ROW_ID, ROW_VERSION, datasetId, externalLink "
+        f"SELECT datasetId, externalLink "
         f"FROM {table_id} "
         f"WHERE sourceRepository IN ('{_GEO_REPO}', '{_SRA_REPO}') "
         f"AND downloadSynId IS NULL"
@@ -72,14 +72,21 @@ def query_unprocessed(
     df = results.asDataFrame()
 
     out = []
-    for _, row in df.iterrows():
+    for idx, row in df.iterrows():
+        # The DataFrame index is "{ROW_ID}_{ROW_VERSION}" e.g. "31491_1252"
+        parts = str(idx).split("_")
+        if len(parts) < 2:
+            continue
+        row_id, row_version = int(parts[0]), int(parts[1])
+
         accession = parse_accession(row.get("externalLink") or "")
         if accession is None:
             continue
+        dataset_id = row.get("datasetId") or ""
         out.append({
-            "row_id": int(row["ROW_ID"]),
-            "row_version": int(row["ROW_VERSION"]),
-            "dataset_entity_id": str(row["datasetId"]),
+            "row_id": row_id,
+            "row_version": row_version,
+            "dataset_entity_id": str(dataset_id),
             "accession": accession,
         })
     return out

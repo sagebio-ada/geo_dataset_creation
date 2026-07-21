@@ -100,7 +100,16 @@ def run_one(
         # --- Download links ---
         download_rows, download_errors = build_rows(source_rows, workers=workers, timeout=timeout)
         if not download_rows:
-            raise ValueError("No download links could be built.")
+            return {
+                "accession": accession,
+                "dataset_synid": dataset_synid,
+                "folder_synid": folder_synid,
+                "created": 0, "updated": 0, "failed": 0,
+                "skipped": 0, "added_to_dataset": 0,
+                "annotations": [],
+                "no_raw_data": True,
+                "error": None,
+            }
 
         if download_errors:
             with open(errors_txt, "w", encoding="utf-8") as f:

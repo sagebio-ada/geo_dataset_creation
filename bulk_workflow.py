@@ -9,11 +9,12 @@ full indexing workflow, and writes the new Dataset synID back to the table.
 Steps per accession:
   1. Parse GEO/SRP accession from externalLink
   2. Walk up from datasetId → find parent project
-  3. Find or create a "Datasets" folder under that project
-  4. Create a Dataset entity named {accession} under "Datasets"
-  5. Create a {accession}_links folder under "Datasets"
+  3. Find or create a "datasets" folder under that project (case-insensitive)
+  4. Create a Dataset entity named {accession} under "datasets"
+  5. Create a {accession}_links folder under "datasets"
   6. Run the full workflow (ENA links, BioSample, annotations)
   7. Update downloadSynId in the MC2 table
+  8. Add Dataset to the MC2 DatasetCollection (syn21498902)
 
 Rows with ambiguous accessions (SRX, PRJNA, etc.) are skipped automatically.
 """
@@ -30,18 +31,20 @@ import synapseclient
 from geo_synapse.mc2_table import query_unprocessed, set_download_synid
 from geo_synapse.pipeline import run_one
 from geo_synapse.synapse_ops import (
+    add_to_dataset_collection,
     create_synapse_dataset,
     find_or_create_folder,
     find_project,
 )
 
 _MC2_TABLE_SYNID = "syn21897968"
-_DATASETS_FOLDER = "Datasets"
+_DATASETS_FOLDER = "datasets"
+_COLLECTION_SYNID = "syn21498902"  # "Cancer Complexity Knowledge Portal - Database"
 
 _LOG_FIELDS = [
     "accession", "dataset_synid", "folder_synid",
     "project_synid", "created", "updated", "failed",
-    "skipped", "added_to_dataset", "error",
+    "skipped", "added_to_dataset", "no_raw_data", "error",
 ]
 
 
@@ -75,17 +78,17 @@ def main() -> int:
     syn.login()
 
     print(f"Querying {args.table_synid} for unprocessed GEO/SRA rows...")
-    rows = query_unprocessed(syn, args.table_synid)
+    all_rows = query_unprocessed(syn, args.table_synid)
+    total_parseable = len(all_rows)
 
     if args.accession:
-        rows = [r for r in rows if r["accession"] == args.accession.strip().upper()]
+        rows = [r for r in all_rows if r["accession"] == args.accession.strip().upper()]
     elif args.limit:
-        rows = rows[: args.limit]
+        rows = all_rows[: args.limit]
+    else:
+        rows = all_rows
 
-    skipped_parse = len(query_unprocessed(syn, args.table_synid)) - len(rows) \
-        if not args.accession else 0
-    print(f"Found {len(rows)} accessions to process"
-          + (f" ({skipped_parse} skipped — ambiguous links)" if skipped_parse else "") + ".")
+    print(f"Found {total_parseable} parseable accessions; processing {len(rows)}.")
 
     log_rows = []
 
@@ -123,13 +126,20 @@ def main() -> int:
             )
             result["project_synid"] = project_synid
 
-            if not args.dry_run and not args.skip_table_update and not result["error"]:
-                set_download_synid(
-                    syn, args.table_synid,
-                    row["row_id"], row["row_version"],
-                    new_dataset_synid,
-                )
-                print(f"  MC2 table updated: downloadSynId = {new_dataset_synid}")
+            if not args.dry_run and not result.get("error") and not result.get("no_raw_data"):
+                if not args.skip_table_update:
+                    set_download_synid(
+                        syn, args.table_synid,
+                        row["row_id"], row["row_version"],
+                        new_dataset_synid,
+                    )
+                    print(f"  MC2 table updated: downloadSynId = {new_dataset_synid}")
+
+                try:
+                    add_to_dataset_collection(syn, _COLLECTION_SYNID, new_dataset_synid)
+                    print(f"  Added to DatasetCollection {_COLLECTION_SYNID}")
+                except Exception as coll_e:
+                    print(f"  Warning: could not add to DatasetCollection: {coll_e}")
 
         except Exception as e:
             result = {
@@ -142,7 +152,12 @@ def main() -> int:
                 "error": str(e),
             }
 
-        status = "ERROR" if result.get("error") else "OK"
+        if result.get("error"):
+            status = "ERROR"
+        elif result.get("no_raw_data"):
+            status = "NO_RAW_DATA"
+        else:
+            status = "OK"
         print(f"  → {status}  created={result.get('created', 0)}  "
               f"updated={result.get('updated', 0)}  "
               f"failed={result.get('failed', 0)}"
@@ -158,8 +173,10 @@ def main() -> int:
 
     total = len(log_rows)
     errors = sum(1 for r in log_rows if r.get("error"))
-    print(f"\n{'DRY RUN ' if args.dry_run else ''}Done: {total} processed, "
-          f"{errors} errors.  Log: {log_path}")
+    no_raw = sum(1 for r in log_rows if r.get("no_raw_data"))
+    ok = total - errors - no_raw
+    print(f"\n{'DRY RUN ' if args.dry_run else ''}Done: {total} processed — "
+          f"{ok} OK, {no_raw} no raw data, {errors} errors.  Log: {log_path}")
     return 0 if errors == 0 else 1
 
 

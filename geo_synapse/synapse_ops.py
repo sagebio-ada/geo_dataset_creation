@@ -288,11 +288,11 @@ def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
         entity = syn.restGET(f"/entity/{current_id}")
         concrete_type = entity.get("concreteType", "")
         if concrete_type.split(".")[-1] == "Project":
-            # Return a minimal proxy with .id and .concreteType
             class _Project:
                 pass
             p = _Project()
             p.id = entity["id"]
+            p.name = entity.get("name", "")
             p.concreteType = concrete_type
             return p
         parent_id = entity.get("parentId")
@@ -304,6 +304,7 @@ def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
         pass
     e = _Entity()
     e.id = current_id
+    e.name = entity.get("name", "")
     e.concreteType = entity.get("concreteType", "")
     return e
 
@@ -311,12 +312,34 @@ def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
 def find_or_create_folder(
     syn: synapseclient.Synapse, name: str, parent_id: str
 ) -> str:
-    """Return synID of a folder named *name* under *parent_id*, creating it if absent."""
+    """Return synID of a folder named *name* under *parent_id*, creating it if absent.
+
+    Matching is case-insensitive so that existing "datasets" folders are found
+    even when the caller passes "Datasets" (and vice versa).
+    """
     import synapseclient as _sc
+    name_lower = name.lower()
     for child in syn.getChildren(parent_id, includeTypes=["folder"]):
-        if child["name"] == name:
+        if child["name"].lower() == name_lower:
             return child["id"]
     return syn.store(_sc.Folder(name=name, parent=parent_id)).id
+
+
+def add_to_dataset_collection(
+    syn: synapseclient.Synapse,
+    collection_synid: str,
+    dataset_synid: str,
+) -> None:
+    """Add a Dataset entity to a DatasetCollection.
+
+    Retrieves the current collection, appends the dataset as an item, and
+    stores — creating a new collection version. Safe to call repeatedly; if
+    the dataset is already an item, synapseclient deduplicates via EntityRef.
+    """
+    from synapseclient.models import DatasetCollection, Dataset as _Dataset
+    collection = DatasetCollection(id=collection_synid).get(synapse_client=syn)
+    collection.add_item(_Dataset(id=dataset_synid))
+    collection.store(synapse_client=syn)
 
 
 def create_synapse_dataset(
