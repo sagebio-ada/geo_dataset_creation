@@ -28,7 +28,11 @@ from pathlib import Path
 
 import synapseclient
 
-from geo_synapse.mc2_table import query_unprocessed, set_download_synid
+from geo_synapse.mc2_table import (
+    query_unprocessed,
+    set_download_synid,
+    update_manifest_datasetview_ids,
+)
 from geo_synapse.pipeline import run_one
 from geo_synapse.synapse_ops import (
     add_to_dataset_collection,
@@ -38,6 +42,7 @@ from geo_synapse.synapse_ops import (
 )
 
 _MC2_TABLE_SYNID = "syn21897968"
+_MANIFEST_SYNID = "syn53478774"   # DatasetView manifest CSV — durable source of truth
 _DATASETS_FOLDER = "datasets"
 _COLLECTION_SYNID = "syn21498902"  # "Cancer Complexity Knowledge Portal - Database"
 
@@ -68,6 +73,10 @@ def main() -> int:
                     help="Resolve metadata and write CSVs but make no Synapse changes")
     ap.add_argument("--skip-table-update", action="store_true",
                     help="Do not write downloadSynId back to the MC2 table")
+    ap.add_argument("--manifest-synid", default=_MANIFEST_SYNID,
+                    help="Synapse FileEntity ID of the DatasetView manifest CSV")
+    ap.add_argument("--skip-manifest-update", action="store_true",
+                    help="Do not update DatasetView_id in the manifest CSV")
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
@@ -91,6 +100,7 @@ def main() -> int:
     print(f"Found {total_parseable} parseable accessions; processing {len(rows)}.")
 
     log_rows = []
+    accession_to_synid: dict = {}  # built up during run; used for manifest update at end
 
     for i, row in enumerate(rows, 1):
         accession = row["accession"]
@@ -127,6 +137,8 @@ def main() -> int:
             result["project_synid"] = project_synid
 
             if not args.dry_run and not result.get("error") and not result.get("no_raw_data"):
+                # Transient write: marks row as processed so a re-run before the
+                # next sync_datasets.py won't pick it up again via query_unprocessed.
                 if not args.skip_table_update:
                     set_download_synid(
                         syn, args.table_synid,
@@ -134,6 +146,9 @@ def main() -> int:
                         new_dataset_synid,
                     )
                     print(f"  MC2 table updated: downloadSynId = {new_dataset_synid}")
+
+                # Collect for the durable manifest update at end of run.
+                accession_to_synid[accession] = new_dataset_synid
 
                 try:
                     add_to_dataset_collection(syn, _COLLECTION_SYNID, new_dataset_synid)
@@ -177,6 +192,19 @@ def main() -> int:
     ok = total - errors - no_raw
     print(f"\n{'DRY RUN ' if args.dry_run else ''}Done: {total} processed — "
           f"{ok} OK, {no_raw} no raw data, {errors} errors.  Log: {log_path}")
+
+    # Update manifest CSV (syn53478774) so the next sync_datasets.py run picks up
+    # our new Dataset entities and sets downloadType = "Synapse Indexed" on CCKP.
+    if not args.dry_run and not args.skip_manifest_update and accession_to_synid:
+        print(f"\nUpdating manifest {args.manifest_synid} for {len(accession_to_synid)} accessions...")
+        try:
+            updated = update_manifest_datasetview_ids(
+                syn, args.manifest_synid, accession_to_synid
+            )
+            print(f"  Manifest updated: {updated} rows set in DatasetView_id.")
+        except Exception as manifest_e:
+            print(f"  Warning: manifest update failed: {manifest_e}")
+
     return 0 if errors == 0 else 1
 
 
