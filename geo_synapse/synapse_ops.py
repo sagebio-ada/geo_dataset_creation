@@ -220,6 +220,11 @@ def create_link_entities_parallel(
             result.update({"created_synid": eid, "status": "updated_existing"})
             return result
         ent = File(path=link, name=name, parent=parent, synapseStore=False)
+        # Set contentMd5 on the ExternalFileHandle so the Croissant DAG can read
+        # the actual checksum instead of falling back to "unknown_md5".
+        md5 = str(row.get("md5", "")).strip()
+        if md5:
+            ent["md5"] = md5
         ent.annotations = _build_file_annotations(row)
         stored = syn.store(ent)
         result.update({"created_synid": stored.id, "status": "created"})

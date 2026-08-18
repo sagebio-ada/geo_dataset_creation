@@ -49,7 +49,8 @@ def _parse_geo_contributor(raw: str) -> str:
     return f"{first} {last}".strip() if first else last
 
 
-def _fetch_pubmed_citation(pmid: str, timeout: int = 30) -> str:
+def _fetch_pubmed_metadata(pmid: str, timeout: int = 30) -> tuple:
+    """Return (formatted_citation, doi) for a PubMed ID. Either string may be empty."""
     try:
         r = requests.get(
             "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
@@ -69,14 +70,15 @@ def _fetch_pubmed_citation(pmid: str, timeout: int = 30) -> str:
         issue = doc.get("issue", "")
         pages = doc.get("pages", "")
         loc = f"{volume}({issue}):{pages}".strip("()")
-        eloc = next(
+        doi = next(
             (e.get("value", "") for e in doc.get("articleids", []) if e.get("idtype") == "doi"),
             "",
         )
-        doi_str = f" doi: {eloc}" if eloc else ""
-        return f"{first_author}{et_al} ({year}). {title}. {source}. {loc}.{doi_str}".strip()
+        doi_str = f" doi: {doi}" if doi else ""
+        citation = f"{first_author}{et_al} ({year}). {title}. {source}. {loc}.{doi_str}".strip()
+        return citation, doi
     except Exception:
-        return ""
+        return "", ""
 
 
 def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str, Any]:
@@ -90,7 +92,7 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
             timeout=timeout,
         )
         soft.raise_for_status()
-        contributors, pubmed_ids = [], []
+        contributors, pubmed_ids, series_keywords = [], [], []
         for line in soft.text.splitlines():
             if line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
@@ -103,10 +105,16 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
             elif line.startswith("!Series_status = "):
                 status = line.split(" = ", 1)[1].strip().lower()
                 result["is_public"] = status.startswith("public")
+            elif line.startswith("!Series_keywords = "):
+                kw = line.split(" = ", 1)[1].strip()
+                if kw:
+                    series_keywords.append(kw)
         if contributors:
             result["contributors"] = contributors
         if pubmed_ids:
             result["pubmed_ids"] = pubmed_ids
+        if series_keywords:
+            result["keywords"] = series_keywords
     except Exception:
         pass
 
@@ -140,8 +148,10 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
         pass
 
     for pmid in result.get("pubmed_ids", []):
-        citation = _fetch_pubmed_citation(pmid, timeout=timeout)
+        citation, doi = _fetch_pubmed_metadata(pmid, timeout=timeout)
         if citation:
             result.setdefault("citations", []).append(citation)
+        if doi and "doi" not in result:
+            result["doi"] = doi  # first DOI found wins
 
     return result

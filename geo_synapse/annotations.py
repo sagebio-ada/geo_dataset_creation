@@ -93,9 +93,21 @@ def _infer_extra_annotations(
 
     if is_public:
         extras["license"] = ["CC-BY 4.0"]
+        extras["conditionsOfAccess"] = "No restriction"
 
     if not download_rows:
         return extras
+
+    # individualCount from unique BioSample accessions across all files.
+    # Each unique SAMN = one biological individual; cell-line datasets naturally
+    # resolve to 1 since all runs share the same BioSample record.
+    individual_ids = {
+        str(r.get("biosample_accession") or r.get("sample_id", "")).strip()
+        for r in download_rows
+        if str(r.get("biosample_accession") or r.get("sample_id", "")).strip()
+    }
+    if individual_ids:
+        extras["individualCount"] = len(individual_ids)
 
     # ageGroup from uniform numeric age
     ages = {str(r.get("age", "")).strip() for r in download_rows if str(r.get("age", "")).strip()}
@@ -181,6 +193,12 @@ def auto_extract_portal_annotations(
 
     if series_meta.get("citations"):
         annotations["citation"] = series_meta["citations"][0]
+
+    if series_meta.get("doi"):
+        annotations["doi"] = [series_meta["doi"]]
+
+    if series_meta.get("keywords"):
+        annotations["keywords"] = sorted(set(series_meta["keywords"]))
 
     nsamples = series_meta.get("nsamples")
     if nsamples:

@@ -168,8 +168,4 @@ def extract_dataset_biosample_annotations(
     if "biomaterial_provider" in uniform:
         annotations["contributor"] = [uniform["biomaterial_provider"]]
 
-    # individualCount: if all samples share one cell line → 1 biological individual
-    if "cell_line" in uniform:
-        annotations["individualCount"] = 1
-
     return annotations
