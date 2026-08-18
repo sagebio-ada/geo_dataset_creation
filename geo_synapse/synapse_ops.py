@@ -19,6 +19,7 @@ _DOWNLOAD_CSV_FIELDS = [
     "read_count", "base_count", "experiment_accession", "ena_sample_accession",
     "biosample_accession", "tissue", "cell_line", "cell_type", "cell_subtype",
     "disease", "treatment", "age", "developmental_stage", "biomaterial_provider",
+    "genotype", "strain", "source_name", "passage_number",
     "library_selection", "library_source", "sample_title",
     "tumor_type", "organ",
     "synid",
@@ -66,9 +67,13 @@ def _build_file_annotations(row: dict) -> dict:
         ("treatment", "treatment"),
         ("age", "age"),
         ("developmental_stage", "developmentalStage"),
+        ("genotype", "genotype"),
+        ("strain", "strain"),
+        ("passage_number", "passageNumber"),
+        ("source_name", "sampleDescription"),  # BioSample fallback; overridden below if sample_title present
         ("library_selection", "libraryPreparationMethod"),
         ("library_source", "librarySource"),
-        ("sample_title", "sampleDescription"),
+        ("sample_title", "sampleDescription"),  # ENA value takes priority over source_name
     ):
         value = row.get(csv_key, "")
         if value:
