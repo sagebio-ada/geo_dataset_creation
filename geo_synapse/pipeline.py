@@ -199,6 +199,8 @@ def run_one(
         if grant_number:
             annotations["grantNumber"] = [grant_number]
 
+        annotations["downloadType"] = "Synapse Indexed"
+
         # --- Synapse operations ---
         if dry_run:
             created_rows = [
