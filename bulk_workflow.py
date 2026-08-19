@@ -150,6 +150,7 @@ def main() -> int:
                 workers=args.workers,
                 timeout=args.timeout,
                 dry_run=args.dry_run,
+                grant_number=row.get("grant_number", ""),
             )
             result["project_synid"] = project_synid
 

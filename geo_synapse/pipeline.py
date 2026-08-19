@@ -52,6 +52,7 @@ def run_one(
     nadia: bool = False,
     metadata_config: Optional[str] = None,
     mc2_table_id: str = "syn21897968",
+    grant_number: str = "",
 ) -> Dict[str, Any]:
     """Run the full GEO/SRA → Synapse workflow for one accession.
 
@@ -194,6 +195,9 @@ def run_one(
                 existing = [existing]
             merged = sorted(set(list(existing) + curator_meta["curator_assay"]))
             annotations["measurementTechnique"] = merged
+
+        if grant_number:
+            annotations["grantNumber"] = [grant_number]
 
         # --- Synapse operations ---
         if dry_run:

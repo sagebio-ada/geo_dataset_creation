@@ -94,6 +94,8 @@ def _infer_extra_annotations(
     if is_public:
         extras["license"] = ["CC-BY 4.0"]
         extras["conditionsOfAccess"] = "No restriction"
+    else:
+        extras["conditionsOfAccess"] = "Controlled"
 
     if not download_rows:
         return extras
@@ -162,11 +164,8 @@ def auto_extract_portal_annotations(
         (c for c in metadata_df.columns if "library_strategy" in c.lower()), None
     )
     if lib_col:
-        techniques = sorted({
-            str(v).strip()
-            for v in metadata_df[lib_col].dropna()
-            if str(v).strip()
-        })
+        raw_strategies = {str(v).strip() for v in metadata_df[lib_col].dropna() if str(v).strip()}
+        techniques = sorted({map_assay(v) or v for v in raw_strategies})
         if techniques:
             annotations["measurementTechnique"] = techniques
 
@@ -182,7 +181,7 @@ def auto_extract_portal_annotations(
                 pass
 
     if series_meta.get("title"):
-        annotations["title"] = [series_meta["title"]]
+        annotations["title"] = series_meta["title"]
     if series_meta.get("summary"):
         summary = series_meta["summary"]
         annotations["description"] = summary[:497] + "..." if len(summary) > 500 else summary
@@ -195,7 +194,7 @@ def auto_extract_portal_annotations(
         annotations["citation"] = series_meta["citations"][0]
 
     if series_meta.get("doi"):
-        annotations["doi"] = [series_meta["doi"]]
+        annotations["doi"] = series_meta["doi"]
 
     if series_meta.get("keywords"):
         annotations["keywords"] = sorted(set(series_meta["keywords"]))
@@ -254,7 +253,7 @@ def auto_extract_srp_annotations(
         annotations["measurementTechnique"] = strategies
 
     if study_meta.get("title"):
-        annotations["title"] = [study_meta["title"]]
+        annotations["title"] = study_meta["title"]
     if study_meta.get("summary"):
         summary = study_meta["summary"]
         annotations["description"] = summary[:497] + "..." if len(summary) > 500 else summary
