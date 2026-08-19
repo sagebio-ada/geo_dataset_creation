@@ -396,6 +396,7 @@ def derive_synapse_annotations(
     syn: synapseclient.Synapse,
     dataset_synid: str,
     series_meta: Optional[Dict[str, Any]] = None,
+    folder_synid: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Derive PortalDataset fields that can be read directly from Synapse."""
     annotations: Dict[str, Any] = {}
@@ -413,6 +414,17 @@ def derive_synapse_annotations(
         try:
             anon_perms = syn.getPermissions(dataset_synid, None)
             annotations["accessType"] = ["Open Access" if anon_perms else "Controlled Access"]
+        except Exception:
+            pass
+
+    if folder_synid:
+        try:
+            # Inspect first child to determine whether files are hosted in
+            # Synapse (FileEntity) or externally linked (Link/ExternalLink).
+            first = next(iter(syn.getChildren(folder_synid, includeTypes=["file", "link"])), None)
+            if first is not None:
+                is_file = "FileEntity" in first.get("type", "") or first.get("type", "").endswith(".FileEntity")
+                annotations["downloadType"] = "Synapse Hosted" if is_file else "Synapse Indexed"
         except Exception:
             pass
 

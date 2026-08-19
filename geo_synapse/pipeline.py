@@ -199,10 +199,11 @@ def run_one(
         if grant_number:
             annotations["grantNumber"] = [grant_number]
 
-        annotations["downloadType"] = "Synapse Indexed"
-
         # --- Synapse operations ---
         if dry_run:
+            # Can't inspect folder children during dry-run; all datasets created
+            # by this pipeline use external links, so "Synapse Indexed" is correct.
+            annotations["downloadType"] = "Synapse Indexed"
             created_rows = [
                 {**row, "created_synid": "", "status": "dry_run"}
                 for row in read_link_rows(str(download_csv), folder_synid_override=folder_synid)
@@ -229,7 +230,9 @@ def run_one(
             added_ids = add_new_entities_to_dataset(syn, dataset_synid, created_rows)
             write_id_list(created_ids_txt, added_ids)
 
-            annotations.update(derive_synapse_annotations(syn, dataset_synid, series_meta))
+            # derive_synapse_annotations inspects folder children to set
+            # downloadType: "Synapse Hosted" (FileEntity) or "Synapse Indexed" (Link).
+            annotations.update(derive_synapse_annotations(syn, dataset_synid, series_meta, folder_synid))
             if series_meta.get("is_public"):
                 made_public = make_entities_public(syn, dataset_synid, folder_synid)
                 print(f"  Made {made_public} entities public")
