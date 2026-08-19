@@ -20,6 +20,7 @@ from geo_synapse.biosample import (
 from geo_synapse.ena import build_rows, read_source_rows
 from geo_synapse.mc2_table import fetch_curator_metadata
 from geo_synapse.geo import combine_metadata_frames, extract_geo_metadata, fetch_geo_series_metadata
+from geo_synapse.geo_ftp import fetch_geo_supplementary_rows
 from geo_synapse.sra import fetch_srp_study_metadata, get_srp_source_rows
 from geo_synapse.synapse_ops import (
     add_new_entities_to_dataset,
@@ -99,6 +100,13 @@ def run_one(
 
         # --- Download links ---
         download_rows, download_errors = build_rows(source_rows, workers=workers, timeout=timeout)
+        if not download_rows and not is_srp:
+            # ENA had no data — fall back to GEO FTP supplementary files
+            print(f"  No SRA data found; trying GEO FTP supplementary files...")
+            download_rows = fetch_geo_supplementary_rows(accession, timeout=timeout)
+            if download_rows:
+                print(f"  Found {len(download_rows)} GEO FTP supplementary file(s).")
+                download_errors = []
         if not download_rows:
             return {
                 "accession": accession,
