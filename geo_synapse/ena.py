@@ -271,14 +271,18 @@ def _per_file_items(row: Dict[str, str], fallback_run: str) -> List[dict]:
         "sample_title": row.get("sample_title", ""),
     }
     is_paired = row.get("library_layout", "").strip().upper() == "PAIRED"
+    # Only filter out the merged interleaved file when split _1/_2 files exist
+    # alongside it. Some PAIRED submissions only have the interleaved file — in
+    # that case keep it rather than returning nothing.
+    has_split_files = any(
+        _name_from_link(lk).endswith(("_1.fastq.gz", "_2.fastq.gz", "_1.fq.gz", "_2.fq.gz"))
+        for lk in links
+    )
     out = []
     for i, lk in enumerate(links):
-        # For paired-end runs, skip the interleaved file (no _1/_2 suffix).
-        # ENA auto-generates SRRxxxxxx.fastq.gz alongside _1/_2; tools expect separate files.
-        if is_paired:
+        if is_paired and has_split_files:
             fname = _name_from_link(lk)
-            if not (fname.endswith("_1.fastq.gz") or fname.endswith("_2.fastq.gz")
-                    or fname.endswith("_1.fq.gz") or fname.endswith("_2.fq.gz")):
+            if not fname.endswith(("_1.fastq.gz", "_2.fastq.gz", "_1.fq.gz", "_2.fq.gz")):
                 continue
         out.append({**shared, "link": lk,
                     "md5": md5s[i] if i < len(md5s) else "",

@@ -101,7 +101,23 @@ def run_one(
         # --- Download links ---
         download_rows, download_errors = build_rows(source_rows, workers=workers, timeout=timeout)
         if not download_rows and not is_srp:
-            # ENA had no data — fall back to GEO FTP supplementary files
+            # ENA returned nothing via GSM lookup. Try the SRP extracted from
+            # the SOFT !Series_relation line before falling back to GEO FTP.
+            srp = series_meta.get("srp", "")
+            if srp:
+                print(f"  No ENA data via GSM; retrying via SRP {srp}...")
+                srp_source_rows = get_srp_source_rows(srp, timeout=timeout)
+                if srp_source_rows:
+                    download_rows, download_errors = build_rows(
+                        srp_source_rows, workers=workers, timeout=timeout
+                    )
+                    if download_rows:
+                        print(f"  Found {len(download_rows)} ENA run(s) via SRP fallback.")
+                        # Swap to SRP study metadata so annotations are correct
+                        series_meta = fetch_srp_study_metadata(srp, timeout=timeout)
+
+        if not download_rows and not is_srp:
+            # GEO FTP supplementary files as final fallback
             print(f"  No SRA data found; trying GEO FTP supplementary files...")
             download_rows = fetch_geo_supplementary_rows(accession, timeout=timeout)
             if download_rows:

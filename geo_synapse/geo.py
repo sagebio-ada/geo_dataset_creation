@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
@@ -93,6 +94,7 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
         )
         soft.raise_for_status()
         contributors, pubmed_ids, series_keywords = [], [], []
+        srp_re = re.compile(r"\b(SRP\d+|ERP\d+|DRP\d+)\b", re.IGNORECASE)
         for line in soft.text.splitlines():
             if line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
@@ -109,6 +111,11 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                 kw = line.split(" = ", 1)[1].strip()
                 if kw:
                     series_keywords.append(kw)
+            elif line.startswith("!Series_relation = ") and "srp" not in result:
+                val = line.split(" = ", 1)[1].strip()
+                m = srp_re.search(val)
+                if m:
+                    result["srp"] = m.group(1).upper()
         if contributors:
             result["contributors"] = contributors
         if pubmed_ids:
