@@ -32,6 +32,7 @@ from geo_synapse.mc2_table import (
     query_unprocessed,
     set_download_synid,
     update_manifest_datasetview_ids,
+    find_project_for_grant,
 )
 from geo_synapse.pipeline import run_one
 from geo_synapse.synapse_ops import (
@@ -112,8 +113,24 @@ def main() -> int:
         project_synid = ""
 
         try:
-            project = find_project(syn, dataset_entity_id)
-            project_synid = project.id
+            try:
+                project = find_project(syn, dataset_entity_id)
+                project_synid = project.id
+            except Exception as proj_e:
+                if "404" not in str(proj_e) and "does not exist" not in str(proj_e):
+                    raise
+                # Source entity was deleted — fall back to the grant's Synapse project
+                grant_number = row.get("grant_number", "")
+                fallback_id = find_project_for_grant(syn, grant_number) if grant_number else None
+                if not fallback_id:
+                    raise ValueError(
+                        f"Source entity {dataset_entity_id!r} not found and no grant project "
+                        f"for grant {grant_number!r}"
+                    ) from proj_e
+                project = syn.get(fallback_id)
+                project_synid = fallback_id
+                print(f"  Source entity {dataset_entity_id} not found; "
+                      f"using grant {grant_number} project {project_synid}")
             print(f"  Project: {project_synid} ({project.name[:60]})")
 
             if not args.dry_run:
