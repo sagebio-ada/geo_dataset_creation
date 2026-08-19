@@ -7,6 +7,31 @@ from typing import Any, Dict, List, Sequence
 import pandas as pd
 import requests
 from geofetch import Geofetcher
+from geofetch.geofetch import _sanitize_name, _standardize_colnames
+
+
+def _patched_check_sample_name_standard(metadata_dict):
+    """Drop-in replacement for Geofetcher._check_sample_name_standard.
+
+    The upstream version crashes with KeyError when a sample lacks 'Sample_title'.
+    Fall back to the GSM accession key so processing continues cleanly.
+    """
+    fixed_dict = {}
+    for key_sample, value_sample in metadata_dict.items():
+        fixed_dict[key_sample] = value_sample
+        if not fixed_dict[key_sample].get("sample_name"):
+            fixed_dict[key_sample]["sample_name"] = value_sample.get(
+                "Sample_title", key_sample
+            )
+        fixed_dict[key_sample]["sample_name"] = _sanitize_name(
+            fixed_dict[key_sample]["sample_name"]
+        )
+    return _standardize_colnames(fixed_dict)
+
+
+Geofetcher._check_sample_name_standard = staticmethod(
+    _patched_check_sample_name_standard
+)
 
 
 def combine_metadata_frames(metadata_frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
