@@ -187,6 +187,8 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
         soft.raise_for_status()
         contributors, pubmed_ids, series_keywords = [], [], []
         srp_re = re.compile(r"\b(SRP\d+|ERP\d+|DRP\d+)\b", re.IGNORECASE)
+        prjna_re = re.compile(r"\b(PRJNA\d+)\b", re.IGNORECASE)
+        prjna_id = None
         for line in soft.text.splitlines():
             if line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
@@ -208,6 +210,10 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                 m = srp_re.search(val)
                 if m:
                     result["srp"] = m.group(1).upper()
+                elif prjna_id is None:
+                    m = prjna_re.search(val)
+                    if m:
+                        prjna_id = m.group(1).upper()
         if contributors:
             result["contributors"] = contributors
         if pubmed_ids:
@@ -216,6 +222,27 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
             result["keywords"] = series_keywords
     except Exception:
         pass
+
+    # If no SRP found directly, try converting a BioProject PRJNA ID via ENA
+    if "srp" not in result and prjna_id:
+        try:
+            ena_r = requests.get(
+                "https://www.ebi.ac.uk/ena/portal/api/search",
+                params={
+                    "query": f"study_accession={prjna_id}",
+                    "result": "study",
+                    "fields": "secondary_study_accession",
+                    "format": "json",
+                },
+                timeout=timeout,
+            )
+            ena_data = ena_r.json()
+            if ena_data:
+                srp = ena_data[0].get("secondary_study_accession", "")
+                if srp and re.match(r"^(SRP|ERP|DRP)\d+$", srp, re.IGNORECASE):
+                    result["srp"] = srp.upper()
+        except Exception:
+            pass
 
     try:
         search = requests.get(

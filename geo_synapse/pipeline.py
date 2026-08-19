@@ -88,13 +88,19 @@ def run_one(
             print(f"  Fetching GEO metadata for {accession}...")
             metadata_frames = extract_geo_metadata(accession)
             metadata_df = combine_metadata_frames(metadata_frames)
-            if metadata_df.empty:
-                raise ValueError(f"No metadata returned for {accession}")
-            metadata_df.to_csv(metadata_csv, index=False)
-            source_rows = read_source_rows(str(metadata_csv))
-            if not source_rows:
-                raise ValueError("No GSM/run/experiment/FASTQ source values found.")
+            # Always fetch series metadata (needed for SRP retry + FTP fallback
+            # even when geofetch fails to parse sample-level data).
             series_meta = fetch_geo_series_metadata(accession, timeout=timeout)
+            if metadata_df.empty:
+                # geofetch couldn't process this accession (too-large SOFT,
+                # network error, etc.). Fall through to SRP retry + GEO FTP
+                # fallback below rather than failing hard.
+                source_rows = []
+            else:
+                metadata_df.to_csv(metadata_csv, index=False)
+                source_rows = read_source_rows(str(metadata_csv))
+                if not source_rows:
+                    raise ValueError("No GSM/run/experiment/FASTQ source values found.")
 
         write_source_csv(source_csv, source_rows)
 
