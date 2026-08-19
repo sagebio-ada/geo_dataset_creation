@@ -29,6 +29,21 @@ _BIOSAMPLE_ATTR_MAP: Dict[str, str] = {
     "developmental stage": "developmental_stage",
     "biomaterial_provider": "biomaterial_provider",
     "biomaterial provider": "biomaterial_provider",
+    # Sex — harmonized BioSample name; complements ENA sex field
+    "sex": "sex",
+    # Genotype / strain — common in mouse model and cell-line cancer datasets
+    "genotype": "genotype",
+    "genotype/variation": "genotype",
+    "genetic background": "genotype",
+    "strain": "strain",
+    "strain/background": "strain",
+    "organism variant": "strain",
+    # Source name — free-text sample description, used as sampleDescription fallback
+    "source_name": "source_name",
+    # Cell line passage — useful for in-vitro experiments
+    "passage": "passage_number",
+    "passage number": "passage_number",
+    "passage_number": "passage_number",
 }
 
 # Fields that vary per sample — only annotated at file level, not dataset level
@@ -135,21 +150,22 @@ def extract_dataset_biosample_annotations(
 
     annotations: Dict[str, Any] = {}
 
-    keyword_fields = ["disease", "tissue", "cell_line", "cell_subtype", "cell_type"]
+    keyword_fields = [
+        "disease", "tissue", "cell_line", "cell_subtype", "cell_type",
+        "genotype", "strain",
+    ]
     keywords = [uniform[f] for f in keyword_fields if f in uniform]
     if keywords:
         annotations["keywords"] = keywords
 
     subject_parts = [uniform[f] for f in ["cell_line", "disease"] if f in uniform]
+    if not subject_parts and "strain" in uniform:
+        subject_parts = [uniform["strain"]]
     if subject_parts:
         annotations["subject"] = [" / ".join(subject_parts)]
 
     # contributor from biomaterial_provider if uniform
     if "biomaterial_provider" in uniform:
         annotations["contributor"] = [uniform["biomaterial_provider"]]
-
-    # individualCount: if all samples share one cell line → 1 biological individual
-    if "cell_line" in uniform:
-        annotations["individualCount"] = 1
 
     return annotations

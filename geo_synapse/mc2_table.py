@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import tempfile
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import pandas as pd
@@ -140,10 +142,84 @@ def set_download_synid(
     row_version: int,
     download_synid: str,
 ) -> None:
-    """Write the new Dataset synID back into the MC2 table's downloadSynId column."""
+    """Write the new Dataset synID back into the MC2 table's downloadSynId column.
+
+    This write is transient — the table is rebuilt from the manifest CSV on every
+    sync_datasets.py run. It serves as an idempotency guard so the bulk workflow
+    does not re-process the same accession before the next sync. For a durable
+    update use update_manifest_datasetview_ids() instead.
+    """
     data = pd.DataFrame([{
         "ROW_ID": row_id,
         "ROW_VERSION": row_version,
         "downloadSynId": download_synid,
     }])
     syn.store(synapseclient.Table(table_id, data))
+
+
+# Matches acc=GSE…, acc=SRP…, acc=ERP…, acc=DRP… anywhere in a raw URL
+_RAW_ACC = re.compile(r'[?&]acc=(GSE\d+|SRP\d+|ERP\d+|DRP\d+)', re.IGNORECASE)
+
+
+def update_manifest_datasetview_ids(
+    syn: synapseclient.Synapse,
+    manifest_synid: str,
+    accession_to_synid: Dict[str, str],
+) -> int:
+    """Update DatasetView_id in the manifest CSV for newly indexed GEO/SRA datasets.
+
+    Matches rows by parsing the GEO/SRP accession out of the 'Dataset Url' column
+    (more reliable than 'Dataset Alias', which can be prefixed like
+    "Processed_GSE186344"). For each matched row, overwrites DatasetView_id with
+    the new Synapse Dataset synID so that the next sync_datasets.py run will detect
+    the entity as a Synapse Dataset and set downloadType = "Synapse Indexed".
+
+    Downloads the latest manifest version, modifies it in a temp file, and stores
+    a new version. Returns the number of rows updated (0 if nothing matched).
+    """
+    entity = syn.get(manifest_synid, downloadFile=True)
+    df = pd.read_csv(entity.path, dtype=str).fillna("")
+
+    # Strip spaces from column names to match sync_datasets.py convention
+    df.columns = [c.replace(" ", "") for c in df.columns]
+
+    if "DatasetUrl" not in df.columns or "DatasetView_id" not in df.columns:
+        raise ValueError(
+            f"Manifest {manifest_synid} missing expected columns. "
+            f"Found: {list(df.columns)}"
+        )
+
+    # Build a lookup: parsed accession (upper) → row index
+    manifest_acc: Dict[str, int] = {}
+    for idx, row in df.iterrows():
+        m = _RAW_ACC.search(row.get("DatasetUrl", ""))
+        if m:
+            manifest_acc[m.group(1).upper()] = idx
+
+    updated = 0
+    for accession, new_synid in accession_to_synid.items():
+        idx = manifest_acc.get(accession.upper())
+        if idx is None:
+            continue
+        df.at[idx, "DatasetView_id"] = new_synid
+        updated += 1
+
+    if updated == 0:
+        return 0
+
+    # Restore original column names (with spaces) so the file stays compatible
+    # with the curator workflow and sync_datasets.py
+    original_cols = pd.read_csv(entity.path, nrows=0).columns.tolist()
+    df.columns = original_cols
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".csv", delete=False,
+        dir=Path(entity.path).parent, prefix="manifest_updated_",
+        encoding="utf-8",
+    ) as tmp:
+        tmp_path = tmp.name
+    df.to_csv(tmp_path, index=False)
+
+    entity.path = tmp_path
+    syn.store(entity)
+    return updated

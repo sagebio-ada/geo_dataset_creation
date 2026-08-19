@@ -19,6 +19,7 @@ _DOWNLOAD_CSV_FIELDS = [
     "read_count", "base_count", "experiment_accession", "ena_sample_accession",
     "biosample_accession", "tissue", "cell_line", "cell_type", "cell_subtype",
     "disease", "treatment", "age", "developmental_stage", "biomaterial_provider",
+    "genotype", "strain", "source_name", "passage_number",
     "library_selection", "library_source", "sample_title",
     "tumor_type", "organ",
     "synid",
@@ -66,9 +67,13 @@ def _build_file_annotations(row: dict) -> dict:
         ("treatment", "treatment"),
         ("age", "age"),
         ("developmental_stage", "developmentalStage"),
+        ("genotype", "genotype"),
+        ("strain", "strain"),
+        ("passage_number", "passageNumber"),
+        ("source_name", "sampleDescription"),  # BioSample fallback; overridden below if sample_title present
         ("library_selection", "libraryPreparationMethod"),
         ("library_source", "librarySource"),
-        ("sample_title", "sampleDescription"),
+        ("sample_title", "sampleDescription"),  # ENA value takes priority over source_name
     ):
         value = row.get(csv_key, "")
         if value:
@@ -215,6 +220,11 @@ def create_link_entities_parallel(
             result.update({"created_synid": eid, "status": "updated_existing"})
             return result
         ent = File(path=link, name=name, parent=parent, synapseStore=False)
+        # Set contentMd5 on the ExternalFileHandle so the Croissant DAG can read
+        # the actual checksum instead of falling back to "unknown_md5".
+        md5 = str(row.get("md5", "")).strip()
+        if md5:
+            ent["md5"] = md5
         ent.annotations = _build_file_annotations(row)
         stored = syn.store(ent)
         result.update({"created_synid": stored.id, "status": "created"})
