@@ -4,17 +4,19 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
+import copy
+
 import pandas as pd
 import requests
 from geofetch import Geofetcher
-from geofetch.geofetch import _sanitize_name, _standardize_colnames
+from geofetch.geofetch import _sanitize_name, _standardize_colnames, _update_columns
 
 
 def _patched_check_sample_name_standard(metadata_dict):
-    """Drop-in replacement for Geofetcher._check_sample_name_standard.
+    """Drop-in for Geofetcher._check_sample_name_standard.
 
-    The upstream version crashes with KeyError when a sample lacks 'Sample_title'.
-    Fall back to the GSM accession key so processing continues cleanly.
+    Upstream crashes with KeyError when a sample lacks 'Sample_title'.
+    Falls back to the GSM accession key.
     """
     fixed_dict = {}
     for key_sample, value_sample in metadata_dict.items():
@@ -29,9 +31,74 @@ def _patched_check_sample_name_standard(metadata_dict):
     return _standardize_colnames(fixed_dict)
 
 
+def _patched_process_sra_meta(self, srp_list_result=None, gsm_enter_dict=None, gsm_metadata=None):
+    """Drop-in for Geofetcher._process_sra_meta.
+
+    Upstream crashes with KeyError when a sample lacks 'Sample_title'.
+    Falls back to the SRX experiment ID as the sample name.
+    """
+    gsm_multi_table = {}
+    runs = []
+    for line in srp_list_result:
+        experiment = line["Experiment"]
+        run_name = line["Run"]
+        if experiment not in gsm_metadata:
+            continue
+
+        sample_name = None
+        try:
+            sample_name = gsm_enter_dict[gsm_metadata[experiment]["gsm_id"]]
+        except KeyError:
+            pass
+
+        if not sample_name or sample_name == "":
+            sample_name = _sanitize_name(
+                gsm_metadata[experiment].get("Sample_title", experiment)
+            )
+
+        _update_columns(
+            gsm_metadata,
+            experiment,
+            sample_name=sample_name,
+            read_type=line["LibraryLayout"],
+        )
+
+        if gsm_metadata[experiment].get("SRR") is not None:
+            if (
+                isinstance(gsm_metadata[experiment]["SRR"], str)
+                and experiment not in gsm_multi_table
+            ):
+                gsm_multi_table[experiment] = []
+                gsm_multi_table[experiment].append(
+                    [sample_name, experiment, gsm_metadata[experiment]["SRR"]]
+                )
+                gsm_multi_table[experiment].append(
+                    [sample_name, experiment, run_name]
+                )
+            else:
+                gsm_multi_table[experiment].append(
+                    [sample_name, experiment, run_name]
+                )
+
+            if self.split_experiments:
+                rep_number = len(gsm_multi_table[experiment])
+                new_SRX = experiment + "_" + str(rep_number)
+                gsm_metadata[new_SRX] = copy.copy(gsm_metadata[experiment])
+                gsm_metadata[new_SRX]["sample_name"] += "_" + str(rep_number)
+                gsm_metadata[new_SRX]["SRR"] = run_name
+            else:
+                gsm_metadata[experiment]["SRR"] = "multi"
+        else:
+            gsm_metadata[experiment]["SRR"] = run_name
+        runs.append(run_name)
+
+    return gsm_multi_table, gsm_metadata, runs
+
+
 Geofetcher._check_sample_name_standard = staticmethod(
     _patched_check_sample_name_standard
 )
+Geofetcher._process_sra_meta = _patched_process_sra_meta
 
 
 def combine_metadata_frames(metadata_frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
