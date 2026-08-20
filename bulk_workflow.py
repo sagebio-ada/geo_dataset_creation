@@ -47,6 +47,13 @@ _MANIFEST_SYNID = "syn53478774"   # DatasetView manifest CSV — durable source 
 _DATASETS_FOLDER = "datasets"
 _COLLECTION_SYNID = "syn21498902"  # "Cancer Complexity Knowledge Portal - Database"
 
+# Central public project where all GEO/SRA dataset entities and link folders are
+# created. This project has PUBLIC: READ+DOWNLOAD so all indexed files are
+# accessible without opening individual PI projects.  The originating PI project
+# synID is recorded as the `studyId` annotation on each dataset so the portal
+# can still link back to the correct study.
+_CENTRAL_PROJECT_SYNID = "syn21498902"
+
 _LOG_FIELDS = [
     "accession", "dataset_synid", "folder_synid",
     "project_synid", "created", "updated", "failed",
@@ -78,6 +85,10 @@ def main() -> int:
                     help="Synapse FileEntity ID of the DatasetView manifest CSV")
     ap.add_argument("--skip-manifest-update", action="store_true",
                     help="Do not update DatasetView_id in the manifest CSV")
+    ap.add_argument("--central-project", default=_CENTRAL_PROJECT_SYNID,
+                    help="Synapse project where datasets and link folders are created "
+                         "(must be publicly readable + downloadable). Defaults to "
+                         f"{_CENTRAL_PROJECT_SYNID} (Cancer Complexity Knowledge Portal - Database).")
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
@@ -113,9 +124,10 @@ def main() -> int:
         project_synid = ""
 
         try:
+            # Resolve the originating PI project (used as studyId annotation).
             try:
-                project = find_project(syn, dataset_entity_id)
-                project_synid = project.id
+                study_project = find_project(syn, dataset_entity_id)
+                project_synid = study_project.id
             except Exception as proj_e:
                 if "404" not in str(proj_e) and "does not exist" not in str(proj_e):
                     raise
@@ -127,19 +139,23 @@ def main() -> int:
                         f"Source entity {dataset_entity_id!r} not found and no grant project "
                         f"for grant {grant_number!r}"
                     ) from proj_e
-                project = syn.get(fallback_id)
+                study_project = syn.get(fallback_id)
                 project_synid = fallback_id
                 print(f"  Source entity {dataset_entity_id} not found; "
                       f"using grant {grant_number} project {project_synid}")
-            print(f"  Project: {project_synid} ({project.name[:60]})")
+            print(f"  Study project: {project_synid} ({study_project.name[:60]})")
 
+            # Datasets and link folders are created in the central public project
+            # so they are immediately downloadable without touching private PI projects.
+            central_project = args.central_project
             if not args.dry_run:
-                datasets_folder_id = find_or_create_folder(syn, _DATASETS_FOLDER, project_synid)
+                datasets_folder_id = find_or_create_folder(syn, _DATASETS_FOLDER, central_project)
                 links_folder_synid = find_or_create_folder(
                     syn, f"{accession}_links", datasets_folder_id
                 )
                 new_dataset_synid = create_synapse_dataset(syn, accession, datasets_folder_id)
-                print(f"  Dataset: {new_dataset_synid}  Folder: {links_folder_synid}")
+                print(f"  Dataset: {new_dataset_synid}  Folder: {links_folder_synid}  "
+                      f"(in central project {central_project})")
 
             result = run_one(
                 syn=syn if not args.dry_run else None,
@@ -151,6 +167,8 @@ def main() -> int:
                 timeout=args.timeout,
                 dry_run=args.dry_run,
                 grant_number=row.get("grant_number", ""),
+                study_synid=project_synid,
+                skip_make_public=True,  # central project already has PUBLIC READ+DOWNLOAD
             )
             result["project_synid"] = project_synid
 

@@ -397,16 +397,26 @@ def derive_synapse_annotations(
     dataset_synid: str,
     series_meta: Optional[Dict[str, Any]] = None,
     folder_synid: Optional[str] = None,
+    study_synid: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Derive PortalDataset fields that can be read directly from Synapse."""
+    """Derive PortalDataset fields that can be read directly from Synapse.
+
+    study_synid: if provided, used directly as studyId (the originating PI
+    project). Pass this when datasets are hosted in a central public project
+    rather than the PI's own project, so the annotation still links back to
+    the correct study.
+    """
     annotations: Dict[str, Any] = {}
 
-    try:
-        project = find_project(syn, dataset_synid)
-        if getattr(project, "concreteType", "").split(".")[-1] == "Project":
-            annotations["studyId"] = [project.id]
-    except Exception:
-        pass
+    if study_synid:
+        annotations["studyId"] = [study_synid]
+    else:
+        try:
+            project = find_project(syn, dataset_synid)
+            if getattr(project, "concreteType", "").split(".")[-1] == "Project":
+                annotations["studyId"] = [project.id]
+        except Exception:
+            pass
 
     if series_meta is not None and "is_public" in series_meta:
         annotations["accessType"] = ["Open Access" if series_meta["is_public"] else "Controlled Access"]
@@ -456,14 +466,11 @@ def make_entities_public(
 ) -> int:
     """Set public access on the dataset and all link entities in the folder.
 
-    Synapse's REST API restricts DOWNLOAD to specific teams; the two built-in
-    public principals are limited to READ only:
+    Synapse's REST API restricts both PUBLIC (273948) and AUTHENTICATED_USERS (273949)
+    to READ only. DOWNLOAD for all registered users must be enabled via the Synapse
+    web UI sharing dialog ("Anyone on Synapse: Can Download").
     - PUBLIC (273948):              READ → "Anyone on the web: Can view"
     - AUTHENTICATED_USERS (273949): READ → registered users can view
-
-    The "All registered Synapse Users: Can Download" toggle must be set
-    via the Synapse web UI sharing dialog (uses an internal open-data flag
-    not exposed in the REST ACL endpoint).
     """
     PUBLIC = 273948
     AUTHENTICATED_USERS = 273949
