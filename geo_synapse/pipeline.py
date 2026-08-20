@@ -233,7 +233,7 @@ def run_one(
             # derive_synapse_annotations inspects folder children to set
             # downloadType: "Synapse Hosted" (FileEntity) or "Synapse Indexed" (Link).
             annotations.update(derive_synapse_annotations(syn, dataset_synid, series_meta, folder_synid))
-            if series_meta.get("is_public"):
+            if series_meta.get("is_public", True):
                 made_public = make_entities_public(syn, dataset_synid, folder_synid)
                 print(f"  Made {made_public} entities public")
             if nadia:
