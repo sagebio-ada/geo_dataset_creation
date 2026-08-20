@@ -15,7 +15,8 @@ from geo_synapse.ena import clean_cell, ZERO_WIDTH
 
 _DOWNLOAD_CSV_FIELDS = [
     "sample_id", "name", "source_type", "source_value", "run_accession", "link",
-    "md5", "file_size", "species", "sex", "run_type", "assay", "platform",
+    "md5", "file_size", "fileFormat", "dataSubtype",
+    "species", "sex", "run_type", "assay", "platform",
     "read_count", "base_count", "experiment_accession", "ena_sample_accession",
     "biosample_accession", "tissue", "cell_line", "cell_type", "cell_subtype",
     "disease", "treatment", "age", "developmental_stage", "biomaterial_provider",
@@ -38,7 +39,37 @@ _PORTAL_DATASET_FIELDS: List[str] = [
 
 
 def _build_file_annotations(row: dict) -> dict:
-    annotations: dict = {
+    if row.get("source_type") == "geo_ftp":
+        annotations: dict = {"resourceType": "experimentalData"}
+        fmt = str(row.get("fileFormat", "")).strip()
+        subtype = str(row.get("dataSubtype", "")).strip()
+        if fmt:
+            annotations["fileFormat"] = fmt
+        if subtype:
+            annotations["dataSubtype"] = subtype
+        for csv_key, synapse_key in (
+            ("sample_id", "sample_id"),
+            ("sample_id", "individualID"),
+            ("species", "species"),
+            ("assay", "assay"),
+            ("tissue", "tissue"),
+            ("cell_line", "cellLine"),
+            ("cell_type", "cellType"),
+            ("disease", "diagnosis"),
+        ):
+            value = row.get(csv_key, "")
+            if value:
+                annotations[synapse_key] = value
+        for csv_key, synapse_key in (
+            ("tumor_type", "tumorType"),
+            ("organ", "organ"),
+        ):
+            value = row.get(csv_key, "")
+            if value:
+                annotations[synapse_key] = [v.strip() for v in value.split(";") if v.strip()]
+        return annotations
+
+    annotations = {
         "fileFormat": "fastq",
         "resourceType": "experimentalData",
         "dataSubtype": "raw",
@@ -365,6 +396,7 @@ def derive_synapse_annotations(
     syn: synapseclient.Synapse,
     dataset_synid: str,
     series_meta: Optional[Dict[str, Any]] = None,
+    folder_synid: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Derive PortalDataset fields that can be read directly from Synapse."""
     annotations: Dict[str, Any] = {}
@@ -382,6 +414,17 @@ def derive_synapse_annotations(
         try:
             anon_perms = syn.getPermissions(dataset_synid, None)
             annotations["accessType"] = ["Open Access" if anon_perms else "Controlled Access"]
+        except Exception:
+            pass
+
+    if folder_synid:
+        try:
+            # Inspect first child to determine whether files are hosted in
+            # Synapse (FileEntity) or externally linked (Link/ExternalLink).
+            first = next(iter(syn.getChildren(folder_synid, includeTypes=["file", "link"])), None)
+            if first is not None:
+                is_file = "FileEntity" in first.get("type", "") or first.get("type", "").endswith(".FileEntity")
+                annotations["downloadType"] = "Synapse Hosted" if is_file else "Synapse Indexed"
         except Exception:
             pass
 

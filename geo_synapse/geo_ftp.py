@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import re
+from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+import requests
+
+_GEO_SOFT_URL = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi"
+
+_SUPPL_NONE_RE = re.compile(r"^none$", re.IGNORECASE)
+
+# filename extension → (fileFormat, dataSubtype)
+# Longest-match wins; checked case-insensitively.
+_EXT_MAP: Dict[str, Tuple[str, str]] = {
+    "fastq.gz": ("fastq", "raw"),
+    "fq.gz": ("fastq", "raw"),
+    "fastq": ("fastq", "raw"),
+    "fq": ("fastq", "raw"),
+    "bam": ("bam", "raw"),
+    "bai": ("bai", "raw"),
+    "vcf.gz": ("vcf", "raw"),
+    "vcf": ("vcf", "raw"),
+    "tar": ("tar", "raw"),
+    "h5ad": ("h5ad", "processed"),
+    "loom": ("loom", "processed"),
+    "h5": ("h5", "processed"),
+    "rds.gz": ("RDS", "processed"),
+    "rds": ("RDS", "processed"),
+    "mtx.gz": ("mtx", "processed"),
+    "mtx": ("mtx", "processed"),
+    "tar.gz": ("tar", "processed"),
+    "txt.gz": ("txt", "processed"),
+    "txt": ("txt", "processed"),
+    "csv.gz": ("csv", "processed"),
+    "csv": ("csv", "processed"),
+    "tsv.gz": ("tsv", "processed"),
+    "tsv": ("tsv", "processed"),
+    "xlsx": ("xlsx", "processed"),
+    "xls.gz": ("xlsx", "processed"),
+    "xls": ("xlsx", "processed"),
+    "bed.gz": ("bed", "processed"),
+    "bed": ("bed", "processed"),
+    "bigwig": ("bigWig", "processed"),
+    "bw": ("bigWig", "processed"),
+    "bedgraph": ("bedGraph", "processed"),
+    "bedgraph.gz": ("bedGraph", "processed"),
+}
+
+# Checked in descending length order so "fastq.gz" matches before "gz".
+_EXT_MAP_SORTED: List[Tuple[str, Tuple[str, str]]] = sorted(
+    _EXT_MAP.items(), key=lambda x: -len(x[0])
+)
+
+# If no ^SAMPLE line appears within this many bytes, the series section is too
+# large (e.g. scRNA-seq datasets) and we give up on per-sample parsing.
+_SOFT_SAMPLE_SCAN_BYTES = 2 * 1024 * 1024   # 2 MB
+
+# Max total bytes to read once a sample section has started.
+_SOFT_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
+
+
+def infer_geo_format(filename: str) -> Tuple[str, str]:
+    """Return (fileFormat, dataSubtype) inferred from a filename extension."""
+    lower = filename.lower()
+    for ext, result in _EXT_MAP_SORTED:
+        if lower.endswith("." + ext):
+            return result
+    return ("", "")
+
+
+def fetch_geo_supplementary_rows(
+    geo_accession: str, timeout: int = 60
+) -> List[dict]:
+    """Return download-row dicts for GEO FTP supplementary files.
+
+    Prefers per-sample supplementary files (from full SOFT, targ=all).
+    Falls back to series-level supplementary files (targ=self) when no
+    per-sample files exist or the full SOFT cannot be retrieved.
+
+    Returned rows are compatible with write_download_links_csv() and
+    create_link_entities_parallel(); source_type is set to "geo_ftp".
+    """
+    sample_rows = _parse_sample_suppl(geo_accession, timeout)
+    if sample_rows:
+        return sample_rows
+    return _parse_series_suppl(geo_accession, timeout)
+
+
+def _parse_sample_suppl(geo_accession: str, timeout: int) -> List[dict]:
+    """Parse !Sample_supplementary_file lines from the full GEO SOFT.
+
+    Bails early if no ^SAMPLE line appears in the first _SOFT_SAMPLE_SCAN_BYTES
+    (indicates a huge series section, e.g. scRNA-seq) to avoid wasting time.
+    """
+    try:
+        resp = requests.get(
+            _GEO_SOFT_URL,
+            params={"acc": geo_accession, "targ": "all", "form": "text", "view": "full"},
+            timeout=timeout,
+            stream=True,
+        )
+        resp.raise_for_status()
+    except Exception:
+        return []
+
+    rows: List[dict] = []
+    current_gsm = ""
+    bytes_read = 0
+    found_sample_section = False
+
+    try:
+        for raw_line in resp.iter_lines(decode_unicode=True):
+            if isinstance(raw_line, bytes):
+                line = raw_line.decode("utf-8", errors="replace")
+            else:
+                line = raw_line
+            bytes_read += len(line) + 2  # +2 for \r\n
+            line = line.strip()
+
+            if line.startswith("^SAMPLE = "):
+                found_sample_section = True
+                current_gsm = line.split(" = ", 1)[1].strip()
+            elif line.startswith("!Sample_supplementary_file = "):
+                url = line.split(" = ", 1)[1].strip()
+                row = _url_to_row(url, sample_id=current_gsm)
+                if row:
+                    rows.append(row)
+
+            if not found_sample_section and bytes_read > _SOFT_SAMPLE_SCAN_BYTES:
+                break  # Series section too large; fall back to series-level parsing
+            if found_sample_section and bytes_read > _SOFT_MAX_BYTES:
+                break
+    except Exception:
+        pass
+    finally:
+        resp.close()
+
+    return rows
+
+
+def _parse_series_suppl(geo_accession: str, timeout: int) -> List[dict]:
+    """Parse !Series_supplementary_file lines from series-only SOFT."""
+    try:
+        resp = requests.get(
+            _GEO_SOFT_URL,
+            params={"acc": geo_accession, "targ": "self", "form": "text", "view": "full"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+    except Exception:
+        return []
+
+    rows: List[dict] = []
+    for line in resp.text.splitlines():
+        if not line.startswith("!Series_supplementary_file = "):
+            continue
+        url = line.split(" = ", 1)[1].strip()
+        row = _url_to_row(url, sample_id=geo_accession)
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _url_to_row(url: str, sample_id: str) -> Optional[dict]:
+    """Build a download-row dict from a GEO FTP URL, or None if invalid."""
+    if not url or _SUPPL_NONE_RE.match(url):
+        return None
+    filename = urlparse(url).path.split("/")[-1]
+    if not filename:
+        return None
+    fmt, subtype = infer_geo_format(filename)
+    return {
+        "sample_id": sample_id,
+        "name": filename,
+        "source_type": "geo_ftp",
+        "source_value": url,
+        "link": url,
+        "md5": "",
+        "file_size": "",
+        "fileFormat": fmt,
+        "dataSubtype": subtype,
+        # ENA fields left empty — filled by caller from series_meta where possible
+        "species": "",
+        "assay": "",
+        "sex": "",
+        "run_type": "",
+        "platform": "",
+        "read_count": "",
+        "base_count": "",
+        "run_accession": "",
+        "experiment_accession": "",
+        "ena_sample_accession": "",
+        "biosample_accession": "",
+        "tissue": "",
+        "cell_line": "",
+        "cell_type": "",
+        "cell_subtype": "",
+        "disease": "",
+        "treatment": "",
+        "age": "",
+        "developmental_stage": "",
+        "biomaterial_provider": "",
+        "genotype": "",
+        "strain": "",
+        "source_name": "",
+        "passage_number": "",
+        "library_selection": "",
+        "library_source": "",
+        "sample_title": "",
+        "tumor_type": "",
+        "organ": "",
+    }

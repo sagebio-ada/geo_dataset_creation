@@ -62,11 +62,11 @@ def query_unprocessed(
     """Return rows from the MC2 datasets table that need a download entity.
 
     Each row dict has:
-      row_id, row_version, dataset_entity_id, accession
+      row_id, row_version, dataset_entity_id, accession, grant_number
     Rows where the accession cannot be reliably parsed are silently skipped.
     """
     results = syn.tableQuery(
-        f"SELECT datasetId, externalLink "
+        f"SELECT datasetId, externalLink, grantNumber "
         f"FROM {table_id} "
         f"WHERE sourceRepository IN ('{_GEO_REPO}', '{_SRA_REPO}') "
         f"AND downloadSynId IS NULL"
@@ -85,13 +85,54 @@ def query_unprocessed(
         if accession is None:
             continue
         dataset_id = row.get("datasetId") or ""
+        grant_raw = row.get("grantNumber") or []
+        grant_number = grant_raw[0] if isinstance(grant_raw, list) and grant_raw else str(grant_raw or "")
         out.append({
             "row_id": row_id,
             "row_version": row_version,
             "dataset_entity_id": str(dataset_id),
             "accession": accession,
+            "grant_number": grant_number,
         })
     return out
+
+
+_GRANT_PROJECT_CACHE: Dict[str, str] = {}
+
+def find_project_for_grant(
+    syn: synapseclient.Synapse,
+    grant_number: str,
+    grant_table_id: str = "syn21918972",
+) -> Optional[str]:
+    """Return the Synapse project synID for a grant number, or None if not found.
+
+    Uses a module-level cache so repeated calls for the same grant don't re-query.
+    """
+    if not grant_number:
+        return None
+    if grant_number in _GRANT_PROJECT_CACHE:
+        return _GRANT_PROJECT_CACHE[grant_number] or None
+
+    _syn_re = re.compile(r'(syn\d+)', re.IGNORECASE)
+    try:
+        results = syn.tableQuery(
+            f"SELECT grantSynapseProject FROM {grant_table_id} "
+            f"WHERE grantNumber LIKE '%{grant_number}%'"
+        )
+        df = results.asDataFrame()
+    except Exception:
+        _GRANT_PROJECT_CACHE[grant_number] = ""
+        return None
+
+    project_synid = ""
+    if not df.empty:
+        url = str(df.iloc[0].get("grantSynapseProject") or "")
+        m = _syn_re.search(url)
+        if m:
+            project_synid = m.group(1)
+
+    _GRANT_PROJECT_CACHE[grant_number] = project_synid
+    return project_synid or None
 
 
 def fetch_curator_metadata(

@@ -1,11 +1,104 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
+
+import copy
 
 import pandas as pd
 import requests
 from geofetch import Geofetcher
+from geofetch.geofetch import _sanitize_name, _standardize_colnames, _update_columns
+
+
+def _patched_check_sample_name_standard(metadata_dict):
+    """Drop-in for Geofetcher._check_sample_name_standard.
+
+    Upstream crashes with KeyError when a sample lacks 'Sample_title'.
+    Falls back to the GSM accession key.
+    """
+    fixed_dict = {}
+    for key_sample, value_sample in metadata_dict.items():
+        fixed_dict[key_sample] = value_sample
+        if not fixed_dict[key_sample].get("sample_name"):
+            fixed_dict[key_sample]["sample_name"] = value_sample.get(
+                "Sample_title", key_sample
+            )
+        fixed_dict[key_sample]["sample_name"] = _sanitize_name(
+            fixed_dict[key_sample]["sample_name"]
+        )
+    return _standardize_colnames(fixed_dict)
+
+
+def _patched_process_sra_meta(self, srp_list_result=None, gsm_enter_dict=None, gsm_metadata=None):
+    """Drop-in for Geofetcher._process_sra_meta.
+
+    Upstream crashes with KeyError when a sample lacks 'Sample_title'.
+    Falls back to the SRX experiment ID as the sample name.
+    """
+    gsm_multi_table = {}
+    runs = []
+    for line in srp_list_result:
+        experiment = line["Experiment"]
+        run_name = line["Run"]
+        if experiment not in gsm_metadata:
+            continue
+
+        sample_name = None
+        try:
+            sample_name = gsm_enter_dict[gsm_metadata[experiment]["gsm_id"]]
+        except KeyError:
+            pass
+
+        if not sample_name or sample_name == "":
+            sample_name = _sanitize_name(
+                gsm_metadata[experiment].get("Sample_title", experiment)
+            )
+
+        _update_columns(
+            gsm_metadata,
+            experiment,
+            sample_name=sample_name,
+            read_type=line["LibraryLayout"],
+        )
+
+        if gsm_metadata[experiment].get("SRR") is not None:
+            if (
+                isinstance(gsm_metadata[experiment]["SRR"], str)
+                and experiment not in gsm_multi_table
+            ):
+                gsm_multi_table[experiment] = []
+                gsm_multi_table[experiment].append(
+                    [sample_name, experiment, gsm_metadata[experiment]["SRR"]]
+                )
+                gsm_multi_table[experiment].append(
+                    [sample_name, experiment, run_name]
+                )
+            else:
+                gsm_multi_table[experiment].append(
+                    [sample_name, experiment, run_name]
+                )
+
+            if self.split_experiments:
+                rep_number = len(gsm_multi_table[experiment])
+                new_SRX = experiment + "_" + str(rep_number)
+                gsm_metadata[new_SRX] = copy.copy(gsm_metadata[experiment])
+                gsm_metadata[new_SRX]["sample_name"] += "_" + str(rep_number)
+                gsm_metadata[new_SRX]["SRR"] = run_name
+            else:
+                gsm_metadata[experiment]["SRR"] = "multi"
+        else:
+            gsm_metadata[experiment]["SRR"] = run_name
+        runs.append(run_name)
+
+    return gsm_multi_table, gsm_metadata, runs
+
+
+Geofetcher._check_sample_name_standard = staticmethod(
+    _patched_check_sample_name_standard
+)
+Geofetcher._process_sra_meta = _patched_process_sra_meta
 
 
 def combine_metadata_frames(metadata_frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
@@ -85,6 +178,7 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
     """Return series-level metadata from GEO SOFT + NCBI eutils + PubMed."""
     result: Dict[str, Any] = {}
 
+    prjna_id = None
     try:
         soft = requests.get(
             "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi",
@@ -93,6 +187,8 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
         )
         soft.raise_for_status()
         contributors, pubmed_ids, series_keywords = [], [], []
+        srp_re = re.compile(r"\b(SRP\d+|ERP\d+|DRP\d+)\b", re.IGNORECASE)
+        prjna_re = re.compile(r"\b(PRJNA\d+)\b", re.IGNORECASE)
         for line in soft.text.splitlines():
             if line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
@@ -109,6 +205,15 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                 kw = line.split(" = ", 1)[1].strip()
                 if kw:
                     series_keywords.append(kw)
+            elif line.startswith("!Series_relation = ") and "srp" not in result:
+                val = line.split(" = ", 1)[1].strip()
+                m = srp_re.search(val)
+                if m:
+                    result["srp"] = m.group(1).upper()
+                elif prjna_id is None:
+                    m = prjna_re.search(val)
+                    if m:
+                        prjna_id = m.group(1).upper()
         if contributors:
             result["contributors"] = contributors
         if pubmed_ids:
@@ -117,6 +222,27 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
             result["keywords"] = series_keywords
     except Exception:
         pass
+
+    # If no SRP found directly, try converting a BioProject PRJNA ID via ENA
+    if "srp" not in result and prjna_id:
+        try:
+            ena_r = requests.get(
+                "https://www.ebi.ac.uk/ena/portal/api/search",
+                params={
+                    "query": f"study_accession={prjna_id}",
+                    "result": "study",
+                    "fields": "secondary_study_accession",
+                    "format": "json",
+                },
+                timeout=timeout,
+            )
+            ena_data = ena_r.json()
+            if ena_data:
+                srp = ena_data[0].get("secondary_study_accession", "")
+                if srp and re.match(r"^(SRP|ERP|DRP)\d+$", srp, re.IGNORECASE):
+                    result["srp"] = srp.upper()
+        except Exception:
+            pass
 
     try:
         search = requests.get(

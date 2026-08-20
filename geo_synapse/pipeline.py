@@ -20,6 +20,7 @@ from geo_synapse.biosample import (
 from geo_synapse.ena import build_rows, read_source_rows
 from geo_synapse.mc2_table import fetch_curator_metadata
 from geo_synapse.geo import combine_metadata_frames, extract_geo_metadata, fetch_geo_series_metadata
+from geo_synapse.geo_ftp import fetch_geo_supplementary_rows
 from geo_synapse.sra import fetch_srp_study_metadata, get_srp_source_rows
 from geo_synapse.synapse_ops import (
     add_new_entities_to_dataset,
@@ -51,6 +52,7 @@ def run_one(
     nadia: bool = False,
     metadata_config: Optional[str] = None,
     mc2_table_id: str = "syn21897968",
+    grant_number: str = "",
 ) -> Dict[str, Any]:
     """Run the full GEO/SRA → Synapse workflow for one accession.
 
@@ -87,18 +89,47 @@ def run_one(
             print(f"  Fetching GEO metadata for {accession}...")
             metadata_frames = extract_geo_metadata(accession)
             metadata_df = combine_metadata_frames(metadata_frames)
-            if metadata_df.empty:
-                raise ValueError(f"No metadata returned for {accession}")
-            metadata_df.to_csv(metadata_csv, index=False)
-            source_rows = read_source_rows(str(metadata_csv))
-            if not source_rows:
-                raise ValueError("No GSM/run/experiment/FASTQ source values found.")
+            # Always fetch series metadata (needed for SRP retry + FTP fallback
+            # even when geofetch fails to parse sample-level data).
             series_meta = fetch_geo_series_metadata(accession, timeout=timeout)
+            if metadata_df.empty:
+                # geofetch couldn't process this accession (too-large SOFT,
+                # network error, etc.). Fall through to SRP retry + GEO FTP
+                # fallback below rather than failing hard.
+                source_rows = []
+            else:
+                metadata_df.to_csv(metadata_csv, index=False)
+                source_rows = read_source_rows(str(metadata_csv))
+                if not source_rows:
+                    raise ValueError("No GSM/run/experiment/FASTQ source values found.")
 
         write_source_csv(source_csv, source_rows)
 
         # --- Download links ---
         download_rows, download_errors = build_rows(source_rows, workers=workers, timeout=timeout)
+        if not download_rows and not is_srp:
+            # ENA returned nothing via GSM lookup. Try the SRP extracted from
+            # the SOFT !Series_relation line before falling back to GEO FTP.
+            srp = series_meta.get("srp", "")
+            if srp:
+                print(f"  No ENA data via GSM; retrying via SRP {srp}...")
+                srp_source_rows = get_srp_source_rows(srp, timeout=timeout)
+                if srp_source_rows:
+                    download_rows, download_errors = build_rows(
+                        srp_source_rows, workers=workers, timeout=timeout
+                    )
+                    if download_rows:
+                        print(f"  Found {len(download_rows)} ENA run(s) via SRP fallback.")
+                        # Swap to SRP study metadata so annotations are correct
+                        series_meta = fetch_srp_study_metadata(srp, timeout=timeout)
+
+        if not download_rows and not is_srp:
+            # GEO FTP supplementary files as final fallback
+            print(f"  No SRA data found; trying GEO FTP supplementary files...")
+            download_rows = fetch_geo_supplementary_rows(accession, timeout=timeout)
+            if download_rows:
+                print(f"  Found {len(download_rows)} GEO FTP supplementary file(s).")
+                download_errors = []
         if not download_rows:
             return {
                 "accession": accession,
@@ -165,8 +196,14 @@ def run_one(
             merged = sorted(set(list(existing) + curator_meta["curator_assay"]))
             annotations["measurementTechnique"] = merged
 
+        if grant_number:
+            annotations["grantNumber"] = [grant_number]
+
         # --- Synapse operations ---
         if dry_run:
+            # Can't inspect folder children during dry-run; all datasets created
+            # by this pipeline use external links, so "Synapse Indexed" is correct.
+            annotations["downloadType"] = "Synapse Indexed"
             created_rows = [
                 {**row, "created_synid": "", "status": "dry_run"}
                 for row in read_link_rows(str(download_csv), folder_synid_override=folder_synid)
@@ -193,8 +230,10 @@ def run_one(
             added_ids = add_new_entities_to_dataset(syn, dataset_synid, created_rows)
             write_id_list(created_ids_txt, added_ids)
 
-            annotations.update(derive_synapse_annotations(syn, dataset_synid, series_meta))
-            if series_meta.get("is_public"):
+            # derive_synapse_annotations inspects folder children to set
+            # downloadType: "Synapse Hosted" (FileEntity) or "Synapse Indexed" (Link).
+            annotations.update(derive_synapse_annotations(syn, dataset_synid, series_meta, folder_synid))
+            if series_meta.get("is_public", True):
                 made_public = make_entities_public(syn, dataset_synid, folder_synid)
                 print(f"  Made {made_public} entities public")
             if nadia:
