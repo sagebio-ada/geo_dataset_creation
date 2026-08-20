@@ -178,6 +178,7 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
     """Return series-level metadata from GEO SOFT + NCBI eutils + PubMed."""
     result: Dict[str, Any] = {}
 
+    prjna_id = None
     try:
         soft = requests.get(
             "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi",
@@ -188,7 +189,6 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
         contributors, pubmed_ids, series_keywords = [], [], []
         srp_re = re.compile(r"\b(SRP\d+|ERP\d+|DRP\d+)\b", re.IGNORECASE)
         prjna_re = re.compile(r"\b(PRJNA\d+)\b", re.IGNORECASE)
-        prjna_id = None
         for line in soft.text.splitlines():
             if line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
