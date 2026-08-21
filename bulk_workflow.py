@@ -47,12 +47,13 @@ _MANIFEST_SYNID = "syn53478774"   # DatasetView manifest CSV — durable source 
 _DATASETS_FOLDER = "datasets"
 _COLLECTION_SYNID = "syn21498902"  # "Cancer Complexity Knowledge Portal - Database"
 
-# Central public project where all GEO/SRA dataset entities and link folders are
-# created. This project has PUBLIC: READ+DOWNLOAD so all indexed files are
-# accessible without opening individual PI projects.  The originating PI project
-# synID is recorded as the `studyId` annotation on each dataset so the portal
-# can still link back to the correct study.
-_CENTRAL_PROJECT_SYNID = "syn21498902"
+# Central public project where all externally-indexed dataset entities and link
+# folders are created. This project (CCKP Indexed Datasets, syn76986881) has
+# PUBLIC: READ+DOWNLOAD so all link entities are accessible without opening
+# individual PI projects. The originating PI project synID is recorded as the
+# `studyId` annotation on each dataset so the portal can still link back to the
+# correct study.
+_CENTRAL_PROJECT_SYNID = "syn76986881"
 
 _LOG_FIELDS = [
     "accession", "dataset_synid", "folder_synid",
@@ -88,7 +89,7 @@ def main() -> int:
     ap.add_argument("--central-project", default=_CENTRAL_PROJECT_SYNID,
                     help="Synapse project where datasets and link folders are created "
                          "(must be publicly readable + downloadable). Defaults to "
-                         f"{_CENTRAL_PROJECT_SYNID} (Cancer Complexity Knowledge Portal - Database).")
+                         f"{_CENTRAL_PROJECT_SYNID} (CCKP Indexed Datasets).")
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
