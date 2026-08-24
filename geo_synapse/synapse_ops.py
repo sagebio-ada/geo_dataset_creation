@@ -450,15 +450,38 @@ def apply_dataset_annotations(
 
     Any PortalDataset field not already present is initialised to '' so
     every field is always visible in Synapse for curators to complete.
+
+    Uses the /annotations2 REST endpoint directly because Dataset.store()
+    in synapseclient 4.x incorrectly references data_file_handle_id.
     """
-    dataset = Dataset(id=dataset_synid).get(synapse_client=syn)
-    merged = dict(dataset.annotations or {})
-    merged.update(annotations)
+    import json as _json
+
+    raw = syn.restGET(f'/entity/{dataset_synid}/annotations2')
+    existing: Dict[str, Any] = {}
+    for key, val in raw.get('annotations', {}).items():
+        values = val.get('value', [])
+        existing[key] = values[0] if len(values) == 1 else values
+
+    merged = {**existing, **annotations}
     for field in _PORTAL_DATASET_FIELDS:
         if field not in merged:
             merged[field] = ""
-    dataset.annotations = merged
-    dataset.store(synapse_client=syn)
+
+    # Build annotations2 payload: each value must be a typed list
+    ann2: Dict[str, Any] = {}
+    for key, val in merged.items():
+        if isinstance(val, list):
+            values = [str(v) for v in val]
+        elif isinstance(val, bool):
+            values = [str(val).lower()]
+        elif isinstance(val, int):
+            values = [str(val)]
+        else:
+            values = [str(val)]
+        ann2[key] = {'type': 'STRING', 'value': values}
+
+    payload = {'id': dataset_synid, 'etag': raw['etag'], 'annotations': ann2}
+    syn.restPUT(f'/entity/{dataset_synid}/annotations2', _json.dumps(payload))
 
 
 def make_entities_public(
