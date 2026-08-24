@@ -45,7 +45,6 @@ from geo_synapse.synapse_ops import (
 _MC2_TABLE_SYNID = "syn21897968"
 _MANIFEST_SYNID = "syn53478774"   # DatasetView manifest CSV — durable source of truth
 _DATASETS_FOLDER = "datasets"
-_COLLECTION_SYNID = "syn21498902"  # "Cancer Complexity Knowledge Portal - Database"
 
 # Central public project where all externally-indexed dataset entities and link
 # folders are created. This project (CCKP Indexed Datasets, syn76986881) has
@@ -53,7 +52,13 @@ _COLLECTION_SYNID = "syn21498902"  # "Cancer Complexity Knowledge Portal - Datab
 # individual PI projects. The originating PI project synID is recorded as the
 # `studyId` annotation on each dataset so the portal can still link back to the
 # correct study.
+#
+# Dataset entities are created as direct children of the project (not in a
+# subfolder) so they appear on the project's Datasets tab in the Synapse portal.
+# Link folders are created under the _DATASETS_FOLDER subfolder to keep the
+# project root uncluttered.
 _CENTRAL_PROJECT_SYNID = "syn76986881"
+_COLLECTION_SYNID = "syn77025587"  # DatasetCollection inside CCKP Indexed Datasets
 
 _LOG_FIELDS = [
     "accession", "dataset_synid", "folder_synid",
@@ -148,13 +153,15 @@ def main() -> int:
 
             # Datasets and link folders are created in the central public project
             # so they are immediately downloadable without touching private PI projects.
+            # Dataset entities go directly under the project root (visible on Datasets tab);
+            # link folders go under the datasets/ subfolder to keep the root uncluttered.
             central_project = args.central_project
             if not args.dry_run:
                 datasets_folder_id = find_or_create_folder(syn, _DATASETS_FOLDER, central_project)
                 links_folder_synid = find_or_create_folder(
                     syn, f"{accession}_links", datasets_folder_id
                 )
-                new_dataset_synid = create_synapse_dataset(syn, accession, datasets_folder_id)
+                new_dataset_synid = create_synapse_dataset(syn, accession, central_project)
                 print(f"  Dataset: {new_dataset_synid}  Folder: {links_folder_synid}  "
                       f"(in central project {central_project})")
 
