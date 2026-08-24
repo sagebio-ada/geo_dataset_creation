@@ -371,16 +371,34 @@ def add_to_dataset_collection(
     collection_synid: str,
     dataset_synid: str,
 ) -> None:
-    """Add a Dataset entity to a DatasetCollection.
+    """Add a Dataset entity to a DatasetCollection via REST.
 
-    Retrieves the current collection, appends the dataset as an item, and
-    stores — creating a new collection version. Safe to call repeatedly; if
-    the dataset is already an item, synapseclient deduplicates via EntityRef.
+    Uses the REST API directly because synapseclient's DatasetCollection.add_item
+    does not populate the required versionNumber field, causing a 400 from the
+    server ("Each dataset collection item must have a non-null version number").
     """
-    from synapseclient.models import DatasetCollection, Dataset as _Dataset
-    collection = DatasetCollection(id=collection_synid).get(synapse_client=syn)
-    collection.add_item(_Dataset(id=dataset_synid))
-    collection.store(synapse_client=syn)
+    from synapseclient.core.models.dict_object import DictObject
+
+    # Get current version of the dataset to add
+    ds_ent = syn.restGET(f"/entity/{dataset_synid}")
+    version = ds_ent.get("versionNumber")
+    if version is None:
+        raise ValueError(f"Dataset {dataset_synid} has no versionNumber")
+
+    import json as _json
+
+    # Fetch the existing collection
+    coll = syn.restGET(f"/entity/{collection_synid}")
+    items = coll.get("items", [])
+
+    # Skip if already present
+    if any(it.get("entityId") == dataset_synid for it in items):
+        return
+
+    items.append({"entityId": dataset_synid, "versionNumber": version})
+    coll["items"] = items
+
+    syn.restPUT(f"/entity/{collection_synid}", body=_json.dumps(coll))
 
 
 def create_synapse_dataset(
