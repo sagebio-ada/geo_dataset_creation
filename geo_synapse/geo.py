@@ -196,11 +196,14 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
         soft_text = soft.content.decode("utf-8")
         contributors, pubmed_ids, series_keywords = [], [], []
         soft_title = ""
+        soft_summary_parts: list = []
         srp_re = re.compile(r"\b(SRP\d+|ERP\d+|DRP\d+)\b", re.IGNORECASE)
         prjna_re = re.compile(r"\b(PRJNA\d+)\b", re.IGNORECASE)
         for line in soft_text.splitlines():
             if line.startswith("!Series_title = ") and not soft_title:
                 soft_title = line.split(" = ", 1)[1].strip()
+            elif line.startswith("!Series_summary = "):
+                soft_summary_parts.append(line.split(" = ", 1)[1].strip())
             elif line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
                 if name:
@@ -227,6 +230,8 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                         prjna_id = m.group(1).upper()
         if soft_title:
             result["soft_title"] = soft_title
+        if soft_summary_parts:
+            result["soft_summary"] = " ".join(soft_summary_parts)
         if contributors:
             result["contributors"] = contributors
         if pubmed_ids:
@@ -286,11 +291,17 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
     except Exception:
         pass
 
-    # Fall back to the title parsed from the SOFT file if GDS eutils returned
-    # nothing (some accessions aren't indexed in GDS or return an empty title).
+    # Fall back to SOFT-parsed fields when GDS eutils returned nothing.
+    # Some accessions are never indexed in GDS, so the SOFT file is the only
+    # reliable source for title and summary.
     if not result.get("title") and result.get("soft_title"):
         result["title"] = result["soft_title"]
+    if not result.get("summary") and result.get("soft_summary"):
+        raw_summary = result["soft_summary"]
+        # Synapse annotation values are capped at 1000 chars.
+        result["summary"] = raw_summary[:997] + "..." if len(raw_summary) > 1000 else raw_summary
     result.pop("soft_title", None)
+    result.pop("soft_summary", None)
 
     for pmid in result.get("pubmed_ids", []):
         citation, doi = _fetch_pubmed_metadata(pmid, timeout=timeout)
