@@ -191,11 +191,17 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
             timeout=timeout,
         )
         soft.raise_for_status()
+        # GEO SOFT files are UTF-8; force the encoding so Greek/special chars
+        # aren't mangled into Latin-1 artifacts (e.g. "Î±" instead of "α").
+        soft_text = soft.content.decode("utf-8")
         contributors, pubmed_ids, series_keywords = [], [], []
+        soft_title = ""
         srp_re = re.compile(r"\b(SRP\d+|ERP\d+|DRP\d+)\b", re.IGNORECASE)
         prjna_re = re.compile(r"\b(PRJNA\d+)\b", re.IGNORECASE)
-        for line in soft.text.splitlines():
-            if line.startswith("!Series_contributor = "):
+        for line in soft_text.splitlines():
+            if line.startswith("!Series_title = ") and not soft_title:
+                soft_title = line.split(" = ", 1)[1].strip()
+            elif line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
                 if name:
                     contributors.append(name)
@@ -219,6 +225,8 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                     m = prjna_re.search(val)
                     if m:
                         prjna_id = m.group(1).upper()
+        if soft_title:
+            result["soft_title"] = soft_title
         if contributors:
             result["contributors"] = contributors
         if pubmed_ids:
@@ -277,6 +285,12 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                 result["authors"] = authors
     except Exception:
         pass
+
+    # Fall back to the title parsed from the SOFT file if GDS eutils returned
+    # nothing (some accessions aren't indexed in GDS or return an empty title).
+    if not result.get("title") and result.get("soft_title"):
+        result["title"] = result["soft_title"]
+    result.pop("soft_title", None)
 
     for pmid in result.get("pubmed_ids", []):
         citation, doi = _fetch_pubmed_metadata(pmid, timeout=timeout)
