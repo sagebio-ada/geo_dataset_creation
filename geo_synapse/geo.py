@@ -114,7 +114,12 @@ def combine_metadata_frames(metadata_frames: Sequence[pd.DataFrame]) -> pd.DataF
 
 def extract_geo_metadata(geo_accession: str) -> List[pd.DataFrame]:
     gf = Geofetcher(just_metadata=True)
-    projects = gf.get_projects(geo_accession)
+    try:
+        projects = gf.get_projects(geo_accession)
+    except Exception:
+        # geofetch internal errors (e.g. malformed SOFT files) — return empty
+        # so the caller falls through to the SRP/GEO-FTP fallback path.
+        return []
     all_data = []
     for project in projects:
         sample_data = [sample.to_dict() for sample in projects[project].samples]

@@ -132,6 +132,10 @@ def run_one(
             if download_rows:
                 print(f"  Found {len(download_rows)} GEO FTP supplementary file(s).")
                 download_errors = []
+        # Rows with no download URL produce duplicate blank link entities that
+        # Synapse rejects when adding to the Dataset. Drop them before proceeding.
+        download_rows = [r for r in download_rows if r.get("link", "").strip()]
+
         if not download_rows:
             return {
                 "accession": accession,

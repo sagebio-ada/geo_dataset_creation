@@ -95,6 +95,9 @@ def main() -> int:
                     help="Synapse project where datasets and link folders are created "
                          "(must be publicly readable + downloadable). Defaults to "
                          f"{_CENTRAL_PROJECT_SYNID} (CCKP Indexed Datasets).")
+    ap.add_argument("--replace", action="store_true",
+                    help="Clear existing Dataset items and delete old link entities before "
+                         "re-indexing. Use when a previous run left partial state.")
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
@@ -174,6 +177,7 @@ def main() -> int:
                 workers=args.workers,
                 timeout=args.timeout,
                 dry_run=args.dry_run,
+                replace=args.replace,
                 grant_number=row.get("grant_number", ""),
                 study_synid=project_synid,
                 skip_make_public=True,  # central project already has PUBLIC READ+DOWNLOAD

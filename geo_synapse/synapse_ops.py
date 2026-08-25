@@ -297,25 +297,37 @@ def add_new_entities_to_dataset(
     dataset_synid: str,
     created_rows: Sequence[dict],
 ) -> List[str]:
-    created_ids: List[str] = []
+    _ADDABLE = {"created", "updated_existing", "skipped_existing"}
+    candidate_ids: List[str] = []
     seen: Set[str] = set()
     for row in created_rows:
         entity_id = row.get("created_synid", "")
-        if row.get("status") == "created" and entity_id and entity_id not in seen:
+        if row.get("status") in _ADDABLE and entity_id and entity_id not in seen:
             seen.add(entity_id)
-            created_ids.append(entity_id)
-    if not created_ids:
+            candidate_ids.append(entity_id)
+    if not candidate_ids:
         return []
 
     dataset = Dataset(id=dataset_synid).get(synapse_client=syn)
-    for entity_id in created_ids:
+    # Avoid duplicate-entity errors when re-running: skip entities already present.
+    existing_ids: Set[str] = {
+        item.entity_id
+        for item in (dataset.items or [])
+        if getattr(item, "entity_id", None)
+    }
+    added_ids: List[str] = []
+    for entity_id in candidate_ids:
+        if entity_id in existing_ids:
+            continue
         ent = syn.get(entity_id, downloadFile=False)
         version = getattr(ent, "versionNumber", None)
         if version is None:
             raise ValueError(f"Could not determine versionNumber for {entity_id}")
         dataset.add_item(EntityRef(id=entity_id, version=version))
-    dataset.store(synapse_client=syn)
-    return created_ids
+        added_ids.append(entity_id)
+    if added_ids:
+        dataset.store(synapse_client=syn)
+    return added_ids
 
 
 def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
