@@ -159,6 +159,8 @@ def auto_extract_portal_annotations(
         })
         if orgs:
             annotations["species"] = orgs
+    if "species" not in annotations and series_meta.get("platform_organisms"):
+        annotations["species"] = series_meta["platform_organisms"]
 
     lib_col = next(
         (c for c in metadata_df.columns if "library_strategy" in c.lower()), None
