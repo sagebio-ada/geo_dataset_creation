@@ -311,9 +311,9 @@ def add_new_entities_to_dataset(
     dataset = Dataset(id=dataset_synid).get(synapse_client=syn)
     # Avoid duplicate-entity errors when re-running: skip entities already present.
     existing_ids: Set[str] = {
-        item.entity_id
+        item.id
         for item in (dataset.items or [])
-        if getattr(item, "entity_id", None)
+        if getattr(item, "id", None)
     }
     added_ids: List[str] = []
     for entity_id in candidate_ids:
