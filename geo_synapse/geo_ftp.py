@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs, unquote
 
 import requests
 
@@ -13,15 +13,46 @@ _SUPPL_NONE_RE = re.compile(r"^none$", re.IGNORECASE)
 # filename extension → (fileFormat, dataSubtype)
 # Longest-match wins; checked case-insensitively.
 _EXT_MAP: Dict[str, Tuple[str, str]] = {
+    # Raw sequencing reads
     "fastq.gz": ("fastq", "raw"),
     "fq.gz": ("fastq", "raw"),
     "fastq": ("fastq", "raw"),
     "fq": ("fastq", "raw"),
-    "bam": ("bam", "raw"),
-    "bai": ("bai", "raw"),
-    "vcf.gz": ("vcf", "raw"),
-    "vcf": ("vcf", "raw"),
-    "tar": ("tar", "raw"),
+    # Reference/assembly sequences (raw in the sense of unprocessed sequence)
+    "fasta.gz": ("fasta", "raw"),
+    "fa.gz": ("fasta", "raw"),
+    "fasta": ("fasta", "raw"),
+    "fa": ("fasta", "raw"),
+    # Alignments — BAM/CRAM are processed (aligned reads, not raw FASTQ)
+    "bam": ("bam", "processed"),
+    "bam.bai": ("bai", "processed"),
+    "bai": ("bai", "processed"),
+    "cram": ("cram", "processed"),
+    "cram.crai": ("crai", "processed"),
+    "crai": ("crai", "processed"),
+    # Variant calls — processed
+    "vcf.gz": ("vcf", "processed"),
+    "vcf": ("vcf", "processed"),
+    "maf": ("maf", "processed"),
+    "maf.gz": ("maf", "processed"),
+    # Copy number / segmentation — processed
+    "seg": ("seg", "processed"),
+    "seg.gz": ("seg", "processed"),
+    # Genome annotation / interval files — processed
+    "gff3.gz": ("gff3", "processed"),
+    "gff3": ("gff3", "processed"),
+    "gff.gz": ("gff", "processed"),
+    "gff": ("gff", "processed"),
+    "gtf.gz": ("gtf", "processed"),
+    "gtf": ("gtf", "processed"),
+    "bed.gz": ("bed", "processed"),
+    "bed": ("bed", "processed"),
+    # Signal tracks — processed
+    "bigwig": ("bigWig", "processed"),
+    "bw": ("bigWig", "processed"),
+    "bedgraph.gz": ("bedGraph", "processed"),
+    "bedgraph": ("bedGraph", "processed"),
+    # Single-cell / matrix formats — processed
     "h5ad": ("h5ad", "processed"),
     "loom": ("loom", "processed"),
     "h5": ("h5", "processed"),
@@ -29,7 +60,11 @@ _EXT_MAP: Dict[str, Tuple[str, str]] = {
     "rds": ("RDS", "processed"),
     "mtx.gz": ("mtx", "processed"),
     "mtx": ("mtx", "processed"),
+    # Tabular / expression matrices — processed
+    "gct.gz": ("gct", "processed"),
+    "gct": ("gct", "processed"),
     "tar.gz": ("tar", "processed"),
+    "tar": ("tar", "processed"),
     "txt.gz": ("txt", "processed"),
     "txt": ("txt", "processed"),
     "csv.gz": ("csv", "processed"),
@@ -39,12 +74,24 @@ _EXT_MAP: Dict[str, Tuple[str, str]] = {
     "xlsx": ("xlsx", "processed"),
     "xls.gz": ("xlsx", "processed"),
     "xls": ("xlsx", "processed"),
-    "bed.gz": ("bed", "processed"),
-    "bed": ("bed", "processed"),
-    "bigwig": ("bigWig", "processed"),
-    "bw": ("bigWig", "processed"),
-    "bedgraph": ("bedGraph", "processed"),
-    "bedgraph.gz": ("bedGraph", "processed"),
+    # Microarray — processed (CEL is raw intensity, but dataSubtype "raw" is
+    # reserved for sequencing reads in the MC2 schema)
+    "cel.gz": ("cel", "processed"),
+    "cel": ("cel", "processed"),
+    "idat": ("idat", "processed"),
+    # Generic compressed archive (ambiguous contents)
+    "gz": ("gz", "processed"),
+    "zip": ("zip", "processed"),
+    # Documentation / metadata / images — not experimental data, but annotate
+    # so they aren't left blank
+    "xml.gz": ("xml", "processed"),
+    "xml": ("xml", "processed"),
+    "pdf": ("pdf", "processed"),
+    "png": ("png", "processed"),
+    "jpg": ("jpg", "processed"),
+    "jpeg": ("jpeg", "processed"),
+    "tif": ("tif", "processed"),
+    "tiff": ("tiff", "processed"),
 }
 
 # Checked in descending length order so "fastq.gz" matches before "gz".
@@ -166,7 +213,10 @@ def _url_to_row(url: str, sample_id: str) -> Optional[dict]:
     """Build a download-row dict from a GEO FTP URL, or None if invalid."""
     if not url or _SUPPL_NONE_RE.match(url):
         return None
-    filename = urlparse(url).path.split("/")[-1]
+    parsed = urlparse(url)
+    qs = parse_qs(parsed.query)
+    # GEO per-file HTTPS download links encode the filename in ?file=...
+    filename = unquote(qs["file"][0]) if "file" in qs else parsed.path.split("/")[-1]
     if not filename:
         return None
     fmt, subtype = infer_geo_format(filename)
