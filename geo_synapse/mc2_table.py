@@ -198,8 +198,11 @@ def set_download_synid(
     syn.store(synapseclient.Table(table_id, data))
 
 
-# Matches acc=GSE…, acc=SRP…, acc=ERP…, acc=DRP… anywhere in a raw URL
-_RAW_ACC = re.compile(r'[?&]acc=(GSE\d+|SRP\d+|ERP\d+|DRP\d+)', re.IGNORECASE)
+# Matches GSE/SRP/ERP/DRP accessions in acc=, term=, or study= URL params
+_RAW_ACC = re.compile(
+    r'[?&](?:acc|term|study)=(GSE\d+|SRP\d+|ERP\d+|DRP\d+)',
+    re.IGNORECASE,
+)
 
 
 def update_manifest_datasetview_ids(
@@ -218,7 +221,7 @@ def update_manifest_datasetview_ids(
     Downloads the latest manifest version, modifies it in a temp file, and stores
     a new version. Returns the number of rows updated (0 if nothing matched).
     """
-    entity = syn.get(manifest_synid, downloadFile=True)
+    entity = syn.get(manifest_synid, downloadFile=True, ifcollision="overwrite.local")
     df = pd.read_csv(entity.path, dtype=str).fillna("")
 
     # Strip spaces from column names to match sync_datasets.py convention
