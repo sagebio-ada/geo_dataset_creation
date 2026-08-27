@@ -53,6 +53,8 @@ def run_one(
     metadata_config: Optional[str] = None,
     mc2_table_id: str = "syn21897968",
     grant_number: str = "",
+    study_synid: str = "",
+    skip_make_public: bool = False,
 ) -> Dict[str, Any]:
     """Run the full GEO/SRA → Synapse workflow for one accession.
 
@@ -130,6 +132,10 @@ def run_one(
             if download_rows:
                 print(f"  Found {len(download_rows)} GEO FTP supplementary file(s).")
                 download_errors = []
+        # Rows with no download URL produce duplicate blank link entities that
+        # Synapse rejects when adding to the Dataset. Drop them before proceeding.
+        download_rows = [r for r in download_rows if r.get("link", "").strip()]
+
         if not download_rows:
             return {
                 "accession": accession,
@@ -232,8 +238,11 @@ def run_one(
 
             # derive_synapse_annotations inspects folder children to set
             # downloadType: "Synapse Hosted" (FileEntity) or "Synapse Indexed" (Link).
-            annotations.update(derive_synapse_annotations(syn, dataset_synid, series_meta, folder_synid))
-            if series_meta.get("is_public", True):
+            annotations.update(derive_synapse_annotations(
+                syn, dataset_synid, series_meta, folder_synid,
+                study_synid=study_synid or None,
+            ))
+            if not skip_make_public and series_meta.get("is_public", True):
                 made_public = make_entities_public(syn, dataset_synid, folder_synid)
                 print(f"  Made {made_public} entities public")
             if nadia:

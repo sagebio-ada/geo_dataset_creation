@@ -297,25 +297,37 @@ def add_new_entities_to_dataset(
     dataset_synid: str,
     created_rows: Sequence[dict],
 ) -> List[str]:
-    created_ids: List[str] = []
+    _ADDABLE = {"created", "updated_existing", "skipped_existing"}
+    candidate_ids: List[str] = []
     seen: Set[str] = set()
     for row in created_rows:
         entity_id = row.get("created_synid", "")
-        if row.get("status") == "created" and entity_id and entity_id not in seen:
+        if row.get("status") in _ADDABLE and entity_id and entity_id not in seen:
             seen.add(entity_id)
-            created_ids.append(entity_id)
-    if not created_ids:
+            candidate_ids.append(entity_id)
+    if not candidate_ids:
         return []
 
     dataset = Dataset(id=dataset_synid).get(synapse_client=syn)
-    for entity_id in created_ids:
+    # Avoid duplicate-entity errors when re-running: skip entities already present.
+    existing_ids: Set[str] = {
+        item.id
+        for item in (dataset.items or [])
+        if getattr(item, "id", None)
+    }
+    added_ids: List[str] = []
+    for entity_id in candidate_ids:
+        if entity_id in existing_ids:
+            continue
         ent = syn.get(entity_id, downloadFile=False)
         version = getattr(ent, "versionNumber", None)
         if version is None:
             raise ValueError(f"Could not determine versionNumber for {entity_id}")
         dataset.add_item(EntityRef(id=entity_id, version=version))
-    dataset.store(synapse_client=syn)
-    return created_ids
+        added_ids.append(entity_id)
+    if added_ids:
+        dataset.store(synapse_client=syn)
+    return added_ids
 
 
 def find_project(syn: synapseclient.Synapse, entity_id: str) -> Any:
@@ -371,16 +383,34 @@ def add_to_dataset_collection(
     collection_synid: str,
     dataset_synid: str,
 ) -> None:
-    """Add a Dataset entity to a DatasetCollection.
+    """Add a Dataset entity to a DatasetCollection via REST.
 
-    Retrieves the current collection, appends the dataset as an item, and
-    stores — creating a new collection version. Safe to call repeatedly; if
-    the dataset is already an item, synapseclient deduplicates via EntityRef.
+    Uses the REST API directly because synapseclient's DatasetCollection.add_item
+    does not populate the required versionNumber field, causing a 400 from the
+    server ("Each dataset collection item must have a non-null version number").
     """
-    from synapseclient.models import DatasetCollection, Dataset as _Dataset
-    collection = DatasetCollection(id=collection_synid).get(synapse_client=syn)
-    collection.add_item(_Dataset(id=dataset_synid))
-    collection.store(synapse_client=syn)
+    from synapseclient.core.models.dict_object import DictObject
+
+    # Get current version of the dataset to add
+    ds_ent = syn.restGET(f"/entity/{dataset_synid}")
+    version = ds_ent.get("versionNumber")
+    if version is None:
+        raise ValueError(f"Dataset {dataset_synid} has no versionNumber")
+
+    import json as _json
+
+    # Fetch the existing collection
+    coll = syn.restGET(f"/entity/{collection_synid}")
+    items = coll.get("items", [])
+
+    # Skip if already present
+    if any(it.get("entityId") == dataset_synid for it in items):
+        return
+
+    items.append({"entityId": dataset_synid, "versionNumber": version})
+    coll["items"] = items
+
+    syn.restPUT(f"/entity/{collection_synid}", body=_json.dumps(coll))
 
 
 def create_synapse_dataset(
@@ -397,16 +427,26 @@ def derive_synapse_annotations(
     dataset_synid: str,
     series_meta: Optional[Dict[str, Any]] = None,
     folder_synid: Optional[str] = None,
+    study_synid: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Derive PortalDataset fields that can be read directly from Synapse."""
+    """Derive PortalDataset fields that can be read directly from Synapse.
+
+    study_synid: if provided, used directly as studyId (the originating PI
+    project). Pass this when datasets are hosted in a central public project
+    rather than the PI's own project, so the annotation still links back to
+    the correct study.
+    """
     annotations: Dict[str, Any] = {}
 
-    try:
-        project = find_project(syn, dataset_synid)
-        if getattr(project, "concreteType", "").split(".")[-1] == "Project":
-            annotations["studyId"] = [project.id]
-    except Exception:
-        pass
+    if study_synid:
+        annotations["studyId"] = [study_synid]
+    else:
+        try:
+            project = find_project(syn, dataset_synid)
+            if getattr(project, "concreteType", "").split(".")[-1] == "Project":
+                annotations["studyId"] = [project.id]
+        except Exception:
+            pass
 
     if series_meta is not None and "is_public" in series_meta:
         annotations["accessType"] = ["Open Access" if series_meta["is_public"] else "Controlled Access"]
@@ -440,15 +480,38 @@ def apply_dataset_annotations(
 
     Any PortalDataset field not already present is initialised to '' so
     every field is always visible in Synapse for curators to complete.
+
+    Uses the /annotations2 REST endpoint directly because Dataset.store()
+    in synapseclient 4.x incorrectly references data_file_handle_id.
     """
-    dataset = Dataset(id=dataset_synid).get(synapse_client=syn)
-    merged = dict(dataset.annotations or {})
-    merged.update(annotations)
+    import json as _json
+
+    raw = syn.restGET(f'/entity/{dataset_synid}/annotations2')
+    existing: Dict[str, Any] = {}
+    for key, val in raw.get('annotations', {}).items():
+        values = val.get('value', [])
+        existing[key] = values[0] if len(values) == 1 else values
+
+    merged = {**existing, **annotations}
     for field in _PORTAL_DATASET_FIELDS:
         if field not in merged:
             merged[field] = ""
-    dataset.annotations = merged
-    dataset.store(synapse_client=syn)
+
+    # Build annotations2 payload: each value must be a typed list
+    ann2: Dict[str, Any] = {}
+    for key, val in merged.items():
+        if isinstance(val, list):
+            values = [str(v) for v in val]
+        elif isinstance(val, bool):
+            values = [str(val).lower()]
+        elif isinstance(val, int):
+            values = [str(val)]
+        else:
+            values = [str(val)]
+        ann2[key] = {'type': 'STRING', 'value': values}
+
+    payload = {'id': dataset_synid, 'etag': raw['etag'], 'annotations': ann2}
+    syn.restPUT(f'/entity/{dataset_synid}/annotations2', _json.dumps(payload))
 
 
 def make_entities_public(
@@ -456,14 +519,11 @@ def make_entities_public(
 ) -> int:
     """Set public access on the dataset and all link entities in the folder.
 
-    Synapse's REST API restricts DOWNLOAD to specific teams; the two built-in
-    public principals are limited to READ only:
+    Synapse's REST API restricts both PUBLIC (273948) and AUTHENTICATED_USERS (273949)
+    to READ only. DOWNLOAD for all registered users must be enabled via the Synapse
+    web UI sharing dialog ("Anyone on Synapse: Can Download").
     - PUBLIC (273948):              READ → "Anyone on the web: Can view"
     - AUTHENTICATED_USERS (273949): READ → registered users can view
-
-    The "All registered Synapse Users: Can Download" toggle must be set
-    via the Synapse web UI sharing dialog (uses an internal open-data flag
-    not exposed in the REST ACL endpoint).
     """
     PUBLIC = 273948
     AUTHENTICATED_USERS = 273949
