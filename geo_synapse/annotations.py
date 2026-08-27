@@ -11,22 +11,218 @@ import yaml
 from geo_synapse.ena import map_assay
 
 _ASSAY_TO_DATA_TYPE: Dict[str, str] = {
+    # Transcriptomics → gene expression
     "RNA-seq": "gene expression",
-    "ATAC-seq": "chromatin activity",
-    "ChIP-seq": "chromatin activity",
-    "miRNA-seq": "gene expression",
-    "lncRNA-seq": "gene expression",
-    "bisulfite sequencing": "chromatin activity",
-    "whole genome sequencing": "genomic variants",
-    "whole exome sequencing": "genomic variants",
-    "HI-C": "chromatin activity",
     "single-cell RNA-seq": "gene expression",
     "single-nucleus RNA-seq": "gene expression",
+    "miRNA-seq": "gene expression",
+    "lncRNA-seq": "gene expression",
     "ISO-seq": "gene expression",
-    "NOMe-seq": "chromatin activity",
+    "ribo-seq": "gene expression",
+    "shRNA-seq": "gene expression",
+    "spatial transcriptomics": "gene expression",
+    "RNA array": "gene expression",
+    "miRNA array": "gene expression",
+    # Chromatin / epigenomics → chromatin activity
+    "ATAC-seq": "chromatin activity",
+    "single cell ATAC-seq": "chromatin activity",
+    "ChIP-seq": "chromatin activity",
+    "HI-C": "chromatin activity",
     "CUT&RUN": "chromatin activity",
+    "NOMe-seq": "chromatin activity",
+    "bisulfite sequencing": "chromatin activity",
+    "methylation array": "chromatin activity",
+    "scCGI-seq": "chromatin activity",
+    # DNA sequencing → genomic variants
+    "whole genome sequencing": "genomic variants",
+    "whole exome sequencing": "genomic variants",
     "next generation targeted sequencing": "genomic variants",
+    "SNP array": "genomic variants",
+    "T cell receptor repertoire sequencing": "nucleic acid sequence record",
+    # Protein / immunoassay
+    "immunoassay": "immunoassay",
+    "ELISA": "immunoassay",
+    "sandwich ELISA": "immunoassay",
+    "proximity extension assay": "immunoassay",
+    "RPPA": "proteomics",
+    "mass spectrometry": "proteomics",
+    "liquid chromatography/mass spectrometry": "proteomics",
+    "liquid chromatography/tandem mass spectrometry": "proteomics",
+    "ultra high-performance liquid chromatography/tandem mass spectrometry": "proteomics",
+    "label free mass spectrometry": "proteomics",
+    # Imaging
+    "Fluorescence In Situ Hybridization": "image",
+    "flow cytometry": "image",
+    "fluorescence microscopy assay": "image",
+    "confocal microscopy": "image",
+    "immunofluorescence": "image",
+    "immunohistochemistry": "image",
+    "histology": "image",
+    "immunocytochemistry": "image",
+    # Computational
+    "in silico synthesis": "network",
 }
+
+# MC2-vocabulary → PortalDataset schema enum translations applied at ingest time.
+_MT_TRANSLATION_MAP: Dict[str, str] = {
+    # RNA-seq variants
+    "RNA Sequencing": "RNA-seq", "RNA-Seq": "RNA-seq", "mRNA Sequencing": "RNA-seq",
+    "10-cell RNA Sequencing": "RNA-seq", "3' RNA-seq": "RNA-seq", "ncRNA-Seq": "RNA-seq",
+    "Targeted Transcriptome Sequencing": "RNA-seq", "PlateSeq": "RNA-seq",
+    "Tuba-Seq": "RNA-seq", "RIP-Seq": "RNA-seq", "RIP": "RNA-seq",
+    "eCLIP-Seq": "RNA-seq", "DRIP-seq": "RNA-seq", "Barcode-Seq": "RNA-seq",
+    "Global Run-On Sequencing": "RNA-seq", "Precision Run-On Sequencing": "RNA-seq",
+    "Cross-Linking Immunoprecipitation High-throughput Sequencing": "RNA-seq",
+    "Transcription profiling by NanoString": "RNA-seq", "Nm-seq": "RNA-seq",
+    # Single-cell RNA
+    "Single Cell RNA-Sequencing": "single-cell RNA-seq", "scNT-Seq": "single-cell RNA-seq",
+    "MULTI-Seq": "single-cell RNA-seq", "CITE-seq": "single-cell RNA-seq",
+    "10x Multiome": "single-cell RNA-seq", "Single Cell DNA Sequencing": "single-cell RNA-seq",
+    # Single-nucleus RNA
+    "Single Nucleus RNA-Sequencing": "single-nucleus RNA-seq", "snRNA-seq": "single-nucleus RNA-seq",
+    # ATAC / chromatin
+    "ATAC-Seq": "ATAC-seq", "snATAC-seq": "single cell ATAC-seq",
+    "Single Cell ATAC-Seq": "single cell ATAC-seq",
+    "CUT&Tag-Sequencing": "ChIP-seq", "Mint-ChIP": "ChIP-seq", "ChIP-Seq": "ChIP-seq",
+    "MNase-Seq": "ChIP-seq", "HiChIP": "HI-C", "Hi-C": "HI-C",
+    "ChIA-PET": "HI-C", "4C": "HI-C", "5C": "HI-C", "DNase-Hypersensitivity": "ATAC-seq",
+    # Bisulfite / methylation
+    "Bisulfite Sequencing": "bisulfite sequencing",
+    "Whole Genome Bisulfite Sequencing": "bisulfite sequencing",
+    "Reduced Representation Bisulfite Sequencing": "bisulfite sequencing",
+    "MeDIP-Seq": "bisulfite sequencing", "MBD-Seq": "bisulfite sequencing",
+    "Methyl Binding Domain Sequencing": "bisulfite sequencing",
+    "Nano-hmC-Seal": "bisulfite sequencing",
+    "DNA Methylation Array": "methylation array",
+    # WGS / WES
+    "Whole Exome Sequencing": "whole exome sequencing", "WXS": "whole exome sequencing",
+    "Whole Genome Sequencing": "whole genome sequencing", "WGS": "whole genome sequencing",
+    "Next Generation Sequencing": "next-generation sequencing",
+    "DNA Sequencing": "Sanger sequencing",
+    "Single Nucleotide Polymorphism Array": "SNP array",
+    "cDNA Array": "RNA array", "Tiling Array": "array",
+    "DNA Gene-Expression Microarray": "RNA array",
+    "MicroRNA Sequencing": "miRNA-seq", "smRNA-seq": "miRNA-seq",
+    "MicroRNA Expression Array": "miRNA array",
+    # Other sequencing
+    "Ribo-Seq": "ribo-seq", "shRNA": "shRNA-seq", "Gene Silencing": "shRNA-seq",
+    "siRNA": "shRNA-seq", "RNAi Screen": "shRNA-seq",
+    "TCR Sequencing": "T cell receptor repertoire sequencing",
+    "Single-Cell TCR Sequencing": "T cell receptor repertoire sequencing",
+    "Single-Cell BCR Sequencing": "T cell receptor repertoire sequencing",
+    "scSLAM-seq": "single-cell RNA-seq",
+    # Microscopy / imaging
+    "Fluorescence Microscopy": "fluorescence microscopy assay",
+    "Widefield Fluorescence Microscopy": "fluorescence microscopy assay",
+    "Fluorescence Imaging": "fluorescence microscopy assay",
+    "Imaging": "fluorescence microscopy assay",
+    "Single-Molecule Localization Microscopy": "fluorescence microscopy assay",
+    "TIRF Microscopy": "fluorescence microscopy assay",
+    "Microscopy": "fluorescence microscopy assay",
+    "Intravital Microscopy": "live imaging",
+    "Confocal Microscopy": "confocal microscopy",
+    "Electron Microscopy": "3D electron microscopy",
+    "Scanning Electron Microscopy": "3D electron microscopy",
+    "Transmission Electron Microscopy": "3D electron microscopy",
+    "Atomic Force Microscopy": "atomic force microscopy",
+    "Ultrasound Imaging": "high frequency ultrasound",
+    # Staining / IHC
+    "Immunohistochemistry Staining Method": "immunohistochemistry",
+    "Immunofluorescent Staining Method": "immunofluorescence",
+    "Multiplexed Immunofluorescence": "immunofluorescence",
+    "Cyclic Immunofluorescence": "immunofluorescence",
+    "Fluorescent Antibody Procedure": "immunofluorescence",
+    "Hematoxylin and Eosin Staining Method": "histology",
+    "Tissue Microarray": "histology",
+    "FISH": "Fluorescence In Situ Hybridization",
+    "In Situ Hybridization": "Fluorescence In Situ Hybridization",
+    "smFISH": "Fluorescence In Situ Hybridization",
+    "ImmunoFISH": "Fluorescence In Situ Hybridization",
+    "Multiplexed Error-Robust Fluorescence In Situ Hybridization": "Fluorescence In Situ Hybridization",
+    # Case corrections
+    "Immunocytochemistry": "immunocytochemistry",
+    "Traction Force Microscopy": "traction force microscopy",
+    # Mass spec / proteomics
+    "Mass Spectrometry": "mass spectrometry", "Tandem Mass Spectrometry": "mass spectrometry",
+    "Mass Cytometry": "mass spectrometry", "Imaging Mass Cytometry": "mass spectrometry",
+    "Proteomics Assay": "mass spectrometry",
+    "Liquid Chromatography Mass Spectrometry": "liquid chromatography/mass spectrometry",
+    "Liquid Chromatography/Tandem Mass Spectrometry": "liquid chromatography/tandem mass spectrometry",
+    "UPLC-MSMS": "ultra high-performance liquid chromatography/tandem mass spectrometry",
+    "Reverse Phase Protein Array": "RPPA",
+    # Bench assays
+    "Western Blotting": "western blot",
+    "Flow Cytometry": "flow cytometry",
+    "Fluorescence Activated Cell Sorting": "flow cytometry",
+    "Magnetically Activated Cell Sorting": "flow cytometry",
+    "RT-qPCR": "quantitative PCR", "qPCR": "quantitative PCR", "RT-PCR": "quantitative PCR",
+    "PCR": "polymerase chain reaction", "ChIP-qPCR assay": "quantitative PCR",
+    "Genotyping": "genotyping",
+    "Immunoassay": "immunoassay",
+    "Co-Immunoprecipitation": "immunoassay", "Immunoprecipitation": "immunoassay",
+    "Pull-Down Assay": "immunoassay",
+    "Single Cell Cytokine Detection Chip Assay": "immunoassay",
+    "Ribosomal P Protein Antibody Measurement": "immunoassay",
+    "ELISpot": "ELISA",
+    # Spatial
+    "NanoString Digital Spatial Profiling": "spatial transcriptomics",
+    "Visium Spatial Gene Expression": "spatial transcriptomics",
+    # Cell assays
+    "High Throughput Screening": "high content screen",
+    "Antitumor Drug Screening Assay": "compound screen",
+    "Cell Viability Assay": "cell viability assay",
+    "CellTiter-Glo Luminescent Cell Viability Assay": "cell viability assay",
+    "Apoptosis Assay": "cell viability assay", "TUNEL assay": "cell viability assay",
+    "Cell Cycle Assay": "cell viability assay",
+    "Cell Proliferation Assay": "cell proliferation",
+    "Wound-Healing Assay": "Migration Assay", "Transwell Assay": "Migration Assay",
+    "Invasion Assay": "Migration Assay", "Chemotaxis Assay": "Migration Assay",
+    "Phagocytosis Assay": "Migration Assay", "Angiogenesis Assay": "Migration Assay",
+    "Macrophage Polarization Assay": "Migration Assay",
+    "Luciferase Reporter Assay": "reporter gene assay",
+    "Dual-Luciferase Reporter Assay": "reporter gene assay",
+    "Size Exclusion Chromatography": "gel filtration chromatography",
+    "Patient Derived Xenograft": "in vivo PDX viability",
+    "Xenograft": "in vivo tumor growth", "Allograft": "in vivo tumor growth",
+    "Murine Model": "in vivo tumor growth",
+    "Metabolite Profiling Assay": "metabolic screening",
+    "Proximity Ligation Assay": "proximity extension assay",
+    # Clinical / computational
+    "Clinical Study": "clinical data", "Epidemiological Method": "clinical data",
+    "Survival Analysis": "survival",
+    "Computational Modeling": "in silico synthesis", "Mathematical Modeling": "in silico synthesis",
+    "Modeling": "in silico synthesis", "Data Integration": "in silico synthesis",
+    "Gene Set Enrichment Analysis": "in silico synthesis",
+    "Structural Variant Analysis": "in silico synthesis",
+    "Artificial Intelligence": "in silico synthesis", "Computational Tool": "in silico synthesis",
+}
+
+# Values that describe experimental conditions or model systems rather than measurement
+# techniques — drop them rather than carrying forward non-schema noise.
+_MT_DROP_SET: frozenset = frozenset({
+    "OTHER", "Pending Annotation", "Not Applicable",
+    "CRISPR", "Viral Transduction", "Immunotherapy", "Synthesis",
+    "Cell Culture", "3D Cell Culture", "Organoid", "Co-culture Assay",
+    "Hydrogels", "Microfluidics", "Plasmid Construction",
+    "Human Induced Pluripotent Stem Cell-derived Cardiomyocytes Culture",
+    "Surface Plasmon Resonance",
+})
+
+
+def _normalize_mt(values: List[str]) -> List[str]:
+    """Translate MC2 vocabulary to PortalDataset schema enum and drop non-technique values."""
+    seen: set = set()
+    result = []
+    for v in values:
+        if not v or not str(v).strip():
+            continue
+        translated = _MT_TRANSLATION_MAP.get(v, v)
+        if translated in _MT_DROP_SET:
+            continue
+        if translated not in seen:
+            seen.add(translated)
+            result.append(translated)
+    return result
 
 _PORTAL_SCHEMA_ENUMS: Dict[str, List[str]] = {
     "diseaseFocus": [
@@ -165,7 +361,7 @@ def auto_extract_portal_annotations(
     )
     if lib_col:
         raw_strategies = {str(v).strip() for v in metadata_df[lib_col].dropna() if str(v).strip()}
-        techniques = sorted({map_assay(v) or v for v in raw_strategies})
+        techniques = _normalize_mt(sorted({map_assay(v) or v for v in raw_strategies}))
         if techniques:
             annotations["measurementTechnique"] = techniques
 
@@ -217,7 +413,11 @@ def auto_extract_portal_annotations(
                 if str(v).strip()
             }
             assays.discard("")
-    data_types = sorted({_ASSAY_TO_DATA_TYPE[a] for a in assays if a in _ASSAY_TO_DATA_TYPE})
+    # Translate assay names before lookup so the extended _ASSAY_TO_DATA_TYPE keys match.
+    translated_assays = {_MT_TRANSLATION_MAP.get(a, a) for a in assays}
+    # Also include already-normalized MT values if available.
+    translated_assays |= set(annotations.get("measurementTechnique", []))
+    data_types = sorted({_ASSAY_TO_DATA_TYPE[a] for a in translated_assays if a in _ASSAY_TO_DATA_TYPE})
     if data_types:
         annotations["dataType"] = data_types
 
@@ -250,7 +450,9 @@ def auto_extract_srp_annotations(
 
     strategies = study_meta.get("library_strategies") or []
     if strategies:
-        annotations["measurementTechnique"] = strategies
+        normalized = _normalize_mt(strategies)
+        if normalized:
+            annotations["measurementTechnique"] = normalized
 
     if study_meta.get("title"):
         annotations["title"] = study_meta["title"]
@@ -272,7 +474,9 @@ def auto_extract_srp_annotations(
     assays: set = set()
     if download_rows:
         assays = {str(r.get("assay", "")).strip() for r in download_rows if r.get("assay")}
-    data_types = sorted({_ASSAY_TO_DATA_TYPE[a] for a in assays if a in _ASSAY_TO_DATA_TYPE})
+    translated_assays = {_MT_TRANSLATION_MAP.get(a, a) for a in assays}
+    translated_assays |= set(annotations.get("measurementTechnique", []))
+    data_types = sorted({_ASSAY_TO_DATA_TYPE[a] for a in translated_assays if a in _ASSAY_TO_DATA_TYPE})
     if data_types:
         annotations["dataType"] = data_types
 
