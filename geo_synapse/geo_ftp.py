@@ -121,9 +121,15 @@ def fetch_geo_supplementary_rows(
 ) -> List[dict]:
     """Return download-row dicts for GEO FTP supplementary files.
 
-    Prefers per-sample supplementary files (from full SOFT, targ=all).
-    Falls back to series-level supplementary files (targ=self) when no
-    per-sample files exist or the full SOFT cannot be retrieved.
+    Prefers per-sample supplementary files.  Tries three strategies in order:
+
+    1. Stream the full SOFT (fast for small/medium series).  Bails after
+       _SOFT_SAMPLE_SCAN_BYTES if no ^SAMPLE line appears — indicates a very
+       large series section that would take too long to stream.
+    2. Per-GSM fallback: fetch the series-only SOFT to get the GSM list, then
+       fetch each sample's individual SOFT.  Used when strategy 1 bails early.
+    3. Series-level fallback: return files listed in !Series_supplementary_file
+       (e.g. a RAW.tar).  Used only when neither sample strategy yields rows.
 
     Returned rows are compatible with write_download_links_csv() and
     create_link_entities_parallel(); source_type is set to "geo_ftp".
@@ -131,7 +137,63 @@ def fetch_geo_supplementary_rows(
     sample_rows = _parse_sample_suppl(geo_accession, timeout)
     if sample_rows:
         return sample_rows
+    gsm_rows = _parse_sample_suppl_via_gsm_list(geo_accession, timeout)
+    if gsm_rows:
+        return gsm_rows
     return _parse_series_suppl(geo_accession, timeout)
+
+
+# Max number of GSMs to fetch individually to avoid unbounded API usage
+# on extremely large studies (e.g. atlas-scale single-cell datasets).
+_MAX_GSM_INDIVIDUAL_FETCH = 500
+
+
+def _parse_sample_suppl_via_gsm_list(geo_accession: str, timeout: int) -> List[dict]:
+    """Fetch per-sample supplementary files by querying each GSM SOFT separately.
+
+    Used as a fallback when the full-SOFT stream bails early because the series
+    section exceeds _SOFT_SAMPLE_SCAN_BYTES before the first ^SAMPLE line.
+    """
+    try:
+        resp = requests.get(
+            _GEO_SOFT_URL,
+            params={"acc": geo_accession, "targ": "self", "form": "text", "view": "full"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        gsm_ids = [
+            line.split("=", 1)[1].strip()
+            for line in resp.text.splitlines()
+            if line.startswith("!Series_sample_id")
+        ]
+    except Exception:
+        return []
+
+    if not gsm_ids:
+        return []
+
+    gsm_ids = gsm_ids[:_MAX_GSM_INDIVIDUAL_FETCH]
+
+    rows: List[dict] = []
+    for gsm in gsm_ids:
+        try:
+            gsm_resp = requests.get(
+                _GEO_SOFT_URL,
+                params={"acc": gsm, "targ": "self", "form": "text", "view": "full"},
+                timeout=timeout,
+            )
+            gsm_resp.raise_for_status()
+            for line in gsm_resp.text.splitlines():
+                if not line.startswith("!Sample_supplementary_file"):
+                    continue
+                url = line.split("=", 1)[1].strip()
+                row = _url_to_row(url, sample_id=gsm)
+                if row:
+                    rows.append(row)
+        except Exception:
+            continue
+
+    return rows
 
 
 def _parse_sample_suppl(geo_accession: str, timeout: int) -> List[dict]:
