@@ -50,12 +50,22 @@ def _build_file_annotations(row: dict) -> dict:
         for csv_key, synapse_key in (
             ("sample_id", "sample_id"),
             ("sample_id", "individualID"),
+            ("biosample_accession", "biosampleAccession"),
+            ("biosample_accession", "specimenID"),
             ("species", "species"),
             ("assay", "assay"),
+            ("platform", "platform"),
             ("tissue", "tissue"),
             ("cell_line", "cellLine"),
             ("cell_type", "cellType"),
+            ("cell_subtype", "cellSubtype"),
             ("disease", "diagnosis"),
+            ("sex", "sex"),
+            ("age", "age"),
+            ("genotype", "genotype"),
+            ("treatment", "treatment"),
+            ("developmental_stage", "developmentalStage"),
+            ("passage_number", "passageNumber"),
         ):
             value = row.get(csv_key, "")
             if value:

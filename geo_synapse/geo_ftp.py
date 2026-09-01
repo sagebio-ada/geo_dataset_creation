@@ -6,6 +6,38 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 import requests
 
+# Characteristics key (lowercased) → row field name
+_CHAR_KEY_MAP: Dict[str, str] = {
+    "tissue": "tissue",
+    "tissue type": "tissue",
+    "tissue source": "tissue",
+    "source tissue": "tissue",
+    "organ": "tissue",
+    "sex": "sex",
+    "gender": "sex",
+    "disease": "disease",
+    "disease state": "disease",
+    "disease status": "disease",
+    "diagnosis": "disease",
+    "tumor type": "tumor_type",
+    "cancer type": "tumor_type",
+    "type of tumor": "tumor_type",
+    "cell type": "cell_type",
+    "cell subtype": "cell_subtype",
+    "cell line": "cell_line",
+    "age": "age",
+    "genotype": "genotype",
+    "genotype/variation": "genotype",
+    "treatment": "treatment",
+    "treatment group": "treatment",
+    "developmental stage": "developmental_stage",
+    "dev stage": "developmental_stage",
+    "passage": "passage_number",
+    "passage number": "passage_number",
+}
+
+_BIOSAMPLE_RE = re.compile(r"(SAM[EN]\d+|SAMD\d+)")
+
 _GEO_SOFT_URL = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi"
 
 _SUPPL_NONE_RE = re.compile(r"^none$", re.IGNORECASE)
@@ -148,6 +180,55 @@ def fetch_geo_supplementary_rows(
 _MAX_GSM_INDIVIDUAL_FETCH = 500
 
 
+def _parse_gsm_characteristics(text: str) -> dict:
+    """Extract annotation fields from a single-sample GSM SOFT text."""
+    meta: dict = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("!Sample_organism_ch1 = "):
+            val = line.split("=", 1)[1].strip()
+            if val:
+                from geo_synapse.ena import map_species
+                meta["species"] = map_species(val) or val
+        elif line.startswith("!Sample_library_strategy = "):
+            val = line.split("=", 1)[1].strip()
+            if val:
+                from geo_synapse.ena import map_assay
+                meta["assay"] = map_assay(val) or val
+        elif line.startswith("!Sample_instrument_model = "):
+            val = line.split("=", 1)[1].strip()
+            if val:
+                from geo_synapse.ena import map_platform
+                meta["platform"] = map_platform(val) or val
+        elif line.startswith("!Sample_source_name_ch1 = "):
+            val = line.split("=", 1)[1].strip()
+            if val:
+                meta.setdefault("source_name", val)
+        elif "BioSample" in line and line.startswith("!Sample_relation"):
+            m = _BIOSAMPLE_RE.search(line)
+            if m:
+                meta["biosample_accession"] = m.group(1)
+        elif line.startswith("!Sample_characteristics_ch1 = "):
+            val = line.split("=", 1)[1].strip()
+            if ":" in val:
+                key, _, char_val = val.partition(":")
+                key = key.strip().lower()
+                char_val = char_val.strip()
+                _SKIP = {"na", "n/a", "not applicable", "unknown", ""}
+                if char_val.lower() not in _SKIP:
+                    field = _CHAR_KEY_MAP.get(key)
+                    if field:
+                        if field == "tumor_type":
+                            existing = meta.get("tumor_type", "")
+                            meta["tumor_type"] = (existing + "; " + char_val).strip("; ") if existing else char_val
+                        else:
+                            meta.setdefault(field, char_val)
+    # source_name fallback for tissue
+    if not meta.get("tissue") and meta.get("source_name"):
+        meta["tissue"] = meta["source_name"]
+    return meta
+
+
 def _parse_sample_suppl_via_gsm_list(geo_accession: str, timeout: int) -> List[dict]:
     """Fetch per-sample supplementary files by querying each GSM SOFT separately.
 
@@ -183,11 +264,12 @@ def _parse_sample_suppl_via_gsm_list(geo_accession: str, timeout: int) -> List[d
                 timeout=timeout,
             )
             gsm_resp.raise_for_status()
+            gsm_meta = _parse_gsm_characteristics(gsm_resp.text)
             for line in gsm_resp.text.splitlines():
                 if not line.startswith("!Sample_supplementary_file"):
                     continue
                 url = line.split("=", 1)[1].strip()
-                row = _url_to_row(url, sample_id=gsm)
+                row = _url_to_row(url, sample_id=gsm, gsm_meta=gsm_meta)
                 if row:
                     rows.append(row)
         except Exception:
@@ -215,8 +297,19 @@ def _parse_sample_suppl(geo_accession: str, timeout: int) -> List[dict]:
 
     rows: List[dict] = []
     current_gsm = ""
+    current_meta_lines: List[str] = []
+    current_suppl_urls: List[str] = []
     bytes_read = 0
     found_sample_section = False
+
+    def _flush_sample():
+        if not current_gsm:
+            return
+        meta = _parse_gsm_characteristics("\n".join(current_meta_lines))
+        for url in current_suppl_urls:
+            row = _url_to_row(url, sample_id=current_gsm, gsm_meta=meta)
+            if row:
+                rows.append(row)
 
     try:
         for raw_line in resp.iter_lines(decode_unicode=True):
@@ -228,13 +321,23 @@ def _parse_sample_suppl(geo_accession: str, timeout: int) -> List[dict]:
             line = line.strip()
 
             if line.startswith("^SAMPLE = "):
+                _flush_sample()
                 found_sample_section = True
                 current_gsm = line.split(" = ", 1)[1].strip()
-            elif line.startswith("!Sample_supplementary_file = "):
-                url = line.split(" = ", 1)[1].strip()
-                row = _url_to_row(url, sample_id=current_gsm)
-                if row:
-                    rows.append(row)
+                current_meta_lines = []
+                current_suppl_urls = []
+            elif found_sample_section:
+                if line.startswith("!Sample_supplementary_file = "):
+                    current_suppl_urls.append(line.split(" = ", 1)[1].strip())
+                elif (
+                    line.startswith("!Sample_organism_ch1")
+                    or line.startswith("!Sample_library_strategy")
+                    or line.startswith("!Sample_instrument_model")
+                    or line.startswith("!Sample_source_name_ch1")
+                    or line.startswith("!Sample_relation")
+                    or line.startswith("!Sample_characteristics_ch1")
+                ):
+                    current_meta_lines.append(line)
 
             if not found_sample_section and bytes_read > _SOFT_SAMPLE_SCAN_BYTES:
                 break  # Series section too large; fall back to series-level parsing
@@ -245,6 +348,7 @@ def _parse_sample_suppl(geo_accession: str, timeout: int) -> List[dict]:
     finally:
         resp.close()
 
+    _flush_sample()
     return rows
 
 
@@ -271,7 +375,7 @@ def _parse_series_suppl(geo_accession: str, timeout: int) -> List[dict]:
     return rows
 
 
-def _url_to_row(url: str, sample_id: str) -> Optional[dict]:
+def _url_to_row(url: str, sample_id: str, gsm_meta: Optional[dict] = None) -> Optional[dict]:
     """Build a download-row dict from a GEO FTP URL, or None if invalid."""
     if not url or _SUPPL_NONE_RE.match(url):
         return None
@@ -282,6 +386,7 @@ def _url_to_row(url: str, sample_id: str) -> Optional[dict]:
     if not filename:
         return None
     fmt, subtype = infer_geo_format(filename)
+    meta = gsm_meta or {}
     return {
         "sample_id": sample_id,
         "name": filename,
@@ -292,34 +397,33 @@ def _url_to_row(url: str, sample_id: str) -> Optional[dict]:
         "file_size": "",
         "fileFormat": fmt,
         "dataSubtype": subtype,
-        # ENA fields left empty — filled by caller from series_meta where possible
-        "species": "",
-        "assay": "",
-        "sex": "",
+        "species": meta.get("species", ""),
+        "assay": meta.get("assay", ""),
+        "sex": meta.get("sex", ""),
         "run_type": "",
-        "platform": "",
+        "platform": meta.get("platform", ""),
         "read_count": "",
         "base_count": "",
         "run_accession": "",
         "experiment_accession": "",
         "ena_sample_accession": "",
-        "biosample_accession": "",
-        "tissue": "",
-        "cell_line": "",
-        "cell_type": "",
-        "cell_subtype": "",
-        "disease": "",
-        "treatment": "",
-        "age": "",
-        "developmental_stage": "",
+        "biosample_accession": meta.get("biosample_accession", ""),
+        "tissue": meta.get("tissue", ""),
+        "cell_line": meta.get("cell_line", ""),
+        "cell_type": meta.get("cell_type", ""),
+        "cell_subtype": meta.get("cell_subtype", ""),
+        "disease": meta.get("disease", ""),
+        "treatment": meta.get("treatment", ""),
+        "age": meta.get("age", ""),
+        "developmental_stage": meta.get("developmental_stage", ""),
         "biomaterial_provider": "",
-        "genotype": "",
+        "genotype": meta.get("genotype", ""),
         "strain": "",
-        "source_name": "",
-        "passage_number": "",
+        "source_name": meta.get("source_name", ""),
+        "passage_number": meta.get("passage_number", ""),
         "library_selection": "",
         "library_source": "",
         "sample_title": "",
-        "tumor_type": "",
+        "tumor_type": meta.get("tumor_type", ""),
         "organ": "",
     }
