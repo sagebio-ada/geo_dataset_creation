@@ -148,7 +148,7 @@ def main() -> None:
 
             # Resolve links folder
             folder_id = args.folder
-            if not folder_id and not args.dry_run:
+            if not folder_id:
                 folder_id = _infer_links_folder(syn, dataset_id)
                 if folder_id:
                     print(f"Inferred _links folder: {folder_id}")
@@ -159,8 +159,6 @@ def main() -> None:
                         file=sys.stderr,
                     )
                     sys.exit(1)
-            elif not folder_id:
-                folder_id = f"<inferred from {dataset_id}>"
 
             print(f"\nUpdating {accession} (dataset={dataset_id}, folder={folder_id})...")
             result = run_one(
