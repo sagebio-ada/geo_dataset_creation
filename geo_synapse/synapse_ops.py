@@ -388,38 +388,52 @@ def find_or_create_folder(
     return syn.store(_sc.Folder(name=name, parent=parent_id)).id
 
 
+def _latest_stable_version(syn: synapseclient.Synapse, dataset_synid: str) -> int:
+    """Return the latest stable snapshot version number for a Dataset.
+
+    Synapse always keeps a live draft at versionNumber N while stable
+    snapshots are 1 … N-1.  When there are no stable snapshots yet the
+    draft IS version 1 and is the only version available.
+    """
+    ds_ent = syn.restGET(f"/entity/{dataset_synid}")
+    draft_ver = int(ds_ent.get("versionNumber", 1))
+    # draft_ver > 1 means at least one stable snapshot exists
+    return draft_ver - 1 if draft_ver > 1 else 1
+
+
 def add_to_dataset_collection(
     syn: synapseclient.Synapse,
     collection_synid: str,
     dataset_synid: str,
 ) -> None:
-    """Add a Dataset entity to a DatasetCollection via REST.
+    """Add or update a Dataset entity in a DatasetCollection via REST.
+
+    Always points the collection item to the latest stable snapshot so the
+    Croissant DAG (and other consumers) read the most recent stable version.
 
     Uses the REST API directly because synapseclient's DatasetCollection.add_item
     does not populate the required versionNumber field, causing a 400 from the
     server ("Each dataset collection item must have a non-null version number").
     """
-    from synapseclient.core.models.dict_object import DictObject
-
-    # Get current version of the dataset to add
-    ds_ent = syn.restGET(f"/entity/{dataset_synid}")
-    version = ds_ent.get("versionNumber")
-    if version is None:
-        raise ValueError(f"Dataset {dataset_synid} has no versionNumber")
-
     import json as _json
 
-    # Fetch the existing collection
+    version = _latest_stable_version(syn, dataset_synid)
+
     coll = syn.restGET(f"/entity/{collection_synid}")
     items = coll.get("items", [])
 
-    # Skip if already present
-    if any(it.get("entityId") == dataset_synid for it in items):
-        return
+    # Update version if already present, otherwise append
+    for it in items:
+        if it.get("entityId") == dataset_synid:
+            if it.get("versionNumber") == version:
+                return  # already correct
+            it["versionNumber"] = version
+            coll["items"] = items
+            syn.restPUT(f"/entity/{collection_synid}", body=_json.dumps(coll))
+            return
 
     items.append({"entityId": dataset_synid, "versionNumber": version})
     coll["items"] = items
-
     syn.restPUT(f"/entity/{collection_synid}", body=_json.dumps(coll))
 
 
