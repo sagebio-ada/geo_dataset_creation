@@ -288,7 +288,6 @@ def _infer_extra_annotations(
     extras["alternateName"] = [accession]
 
     if is_public:
-        extras["license"] = ["CC-BY 4.0"]
         extras["conditionsOfAccess"] = "No restriction"
     else:
         extras["conditionsOfAccess"] = "Controlled"
