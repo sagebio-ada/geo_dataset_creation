@@ -451,10 +451,14 @@ def derive_synapse_annotations(
     if study_synid:
         annotations["studyId"] = [study_synid]
     else:
+        # Preserve an already-set studyId rather than inferring from the
+        # dataset's container — datasets now live in the central public project
+        # (syn76986881) so walking up the tree gives the wrong project.
         try:
-            project = find_project(syn, dataset_synid)
-            if getattr(project, "concreteType", "").split(".")[-1] == "Project":
-                annotations["studyId"] = [project.id]
+            raw = syn.restGET(f"/entity/{dataset_synid}/annotations2")
+            existing = raw.get("annotations", {}).get("studyId", {}).get("value", [])
+            if existing:
+                annotations["studyId"] = [str(existing[0])]
         except Exception:
             pass
 

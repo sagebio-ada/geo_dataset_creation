@@ -191,11 +191,28 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
             timeout=timeout,
         )
         soft.raise_for_status()
+        # GEO SOFT files are UTF-8; force the encoding so Greek/special chars
+        # aren't mangled into Latin-1 artifacts (e.g. "Î±" instead of "α").
+        soft_text = soft.content.decode("utf-8")
         contributors, pubmed_ids, series_keywords = [], [], []
+        soft_title = ""
+        soft_summary_parts: list = []
+        soft_organisms: list = []
+        soft_sample_ids: set = set()
         srp_re = re.compile(r"\b(SRP\d+|ERP\d+|DRP\d+)\b", re.IGNORECASE)
         prjna_re = re.compile(r"\b(PRJNA\d+)\b", re.IGNORECASE)
-        for line in soft.text.splitlines():
-            if line.startswith("!Series_contributor = "):
+        for line in soft_text.splitlines():
+            if line.startswith("!Series_title = ") and not soft_title:
+                soft_title = line.split(" = ", 1)[1].strip()
+            elif line.startswith("!Series_summary = "):
+                soft_summary_parts.append(line.split(" = ", 1)[1].strip())
+            elif line.startswith("!Series_platform_organism = "):
+                org = line.split(" = ", 1)[1].strip()
+                if org and org not in soft_organisms:
+                    soft_organisms.append(org)
+            elif line.startswith("!Series_sample_id = "):
+                soft_sample_ids.add(line.split(" = ", 1)[1].strip())
+            elif line.startswith("!Series_contributor = "):
                 name = _parse_geo_contributor(line.split(" = ", 1)[1].strip())
                 if name:
                     contributors.append(name)
@@ -219,6 +236,14 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                     m = prjna_re.search(val)
                     if m:
                         prjna_id = m.group(1).upper()
+        if soft_title:
+            result["soft_title"] = soft_title
+        if soft_summary_parts:
+            result["soft_summary"] = " ".join(soft_summary_parts)
+        if soft_organisms:
+            result["platform_organisms"] = soft_organisms
+        if soft_sample_ids:
+            result["soft_nsamples"] = len(soft_sample_ids)
         if contributors:
             result["contributors"] = contributors
         if pubmed_ids:
@@ -277,6 +302,21 @@ def fetch_geo_series_metadata(geo_accession: str, timeout: int = 30) -> Dict[str
                 result["authors"] = authors
     except Exception:
         pass
+
+    # Fall back to SOFT-parsed fields when GDS eutils returned nothing.
+    # Some accessions are never indexed in GDS, so the SOFT file is the only
+    # reliable source for title, summary, species, and sample count.
+    if not result.get("title") and result.get("soft_title"):
+        result["title"] = result["soft_title"]
+    if not result.get("summary") and result.get("soft_summary"):
+        raw_summary = result["soft_summary"]
+        # Synapse annotation values are capped at 1000 chars.
+        result["summary"] = raw_summary[:997] + "..." if len(raw_summary) > 1000 else raw_summary
+    if not result.get("nsamples") and result.get("soft_nsamples"):
+        result["nsamples"] = result["soft_nsamples"]
+    result.pop("soft_title", None)
+    result.pop("soft_summary", None)
+    result.pop("soft_nsamples", None)
 
     for pmid in result.get("pubmed_ids", []):
         citation, doi = _fetch_pubmed_metadata(pmid, timeout=timeout)
