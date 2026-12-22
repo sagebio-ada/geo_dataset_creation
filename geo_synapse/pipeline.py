@@ -177,7 +177,7 @@ def run_one(
 
         # --- MC2 curator metadata ---
         curator_meta: Dict[str, Any] = {}
-        if syn is not None:
+        if syn is not None and mc2_table_id:
             curator_meta = fetch_curator_metadata(syn, mc2_table_id, accession)
         if curator_meta.get("tumor_type") or curator_meta.get("organ"):
             # Store as semicolon-delimited strings so CSV round-trip works cleanly
