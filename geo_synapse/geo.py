@@ -140,11 +140,12 @@ def export_geo_metadata(geo_accession: str, outdir: str = ".") -> List[Path]:
 
 
 def _parse_geo_contributor(raw: str) -> str:
-    """Parse GEO SOFT contributor 'LastName,,FirstName' → 'FirstName LastName'."""
-    parts = [p.strip() for p in raw.split(",")]
-    last = parts[0] if parts else ""
-    first = parts[-1] if len(parts) > 1 else ""
-    return f"{first} {last}".strip() if first else last
+    """Parse GEO SOFT contributor 'First,Middle,Last' → 'First Middle Last'.
+
+    GEO writes ``!Series_contributor = Iman,,Osman`` (empty middle) or
+    ``Lai,M,Wu`` (middle initial); empty parts are dropped.
+    """
+    return " ".join(p.strip() for p in raw.split(",") if p.strip())
 
 
 def _fetch_pubmed_metadata(pmid: str, timeout: int = 30) -> tuple:
